@@ -75,7 +75,9 @@ export function buildPlaneMesh() {
     b.box(s * 0.54, 0.02, -2.55, 0.05, 0.11, 2.4, red);
   }
 
-  // Sleek multi-segment tinted bubble canopy & metallic frame bow
+  // Sleek multi-segment tinted bubble canopy, metallic frame bow & cockpit interior silhouette
+  b.box(0, 0.50, 1.38, 0.62, 0.16, 0.42, dark); // instrument glareshield
+  b.cyl(0, 0.68, 0.52, 0.22, 0.20, 0.36, 8, [0.16, 0.17, 0.20], 'y', true, true); // pilot helmet/headrest
   b.cyl(0, 0.70, 0.75, 0.42, 0.56, 1.7, 10, glass, 'z', true, true);
   b.cyl(0, 0.66, 1.82, 0.56, 0.24, 0.9, 10, glass, 'z', true, true);
   b.cyl(0, 0.68, -0.25, 0.34, 0.42, 0.9, 10, glass, 'z', true, true);
@@ -140,6 +142,52 @@ export function buildNavLights() {
   b.box(5.96, 0.44, 0.85, 0.20, 0.18, 0.32, [1.0, 0.16, 0.10]);
   b.box(-5.96, 0.44, 0.85, 0.20, 0.18, 0.32, [0.12, 1.0, 0.32]);
   b.box(0, 2.12, -5.22, 0.18, 0.18, 0.18, [1.0, 1.0, 0.96]);
+  return b.data;
+}
+
+/** Translucent motion-blurred propeller disc (drawn with alpha blending in main.js). */
+export function buildPropDiscMesh() {
+  const b = new MeshBuilder();
+  const seg = 28;
+  const n = [0, 0, 1];
+  const inner = [0.15, 0.15, 0.18];
+  const mid = [0.22, 0.22, 0.26];
+  const tip = [0.96, 0.80, 0.22];
+  for (let i = 0; i < seg; i++) {
+    const a0 = (i / seg) * Math.PI * 2, a1 = ((i + 1) / seg) * Math.PI * 2;
+    const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
+    const p = (c, s, r) => [c * r, s * r, 0];
+    b.triNC(p(c0, s0, 0.28), p(c1, s1, 0.28), p(c1, s1, 1.24), n, n, n, inner, inner, mid);
+    b.triNC(p(c0, s0, 0.28), p(c1, s1, 1.24), p(c0, s0, 1.24), n, n, n, inner, mid, mid);
+    b.triNC(p(c0, s0, 1.24), p(c1, s1, 1.24), p(c1, s1, 1.44), n, n, n, mid, mid, tip);
+    b.triNC(p(c0, s0, 1.24), p(c1, s1, 1.44), p(c0, s0, 1.44), n, n, n, mid, tip, tip);
+  }
+  return b.data;
+}
+
+/** Delicate wispy wingtip vortex contrail ribbons trailing behind the red winglets. */
+export function buildContrailMesh() {
+  const b = new MeshBuilder();
+  const up = [0, 1, 0];
+  const len = 24;
+  const segs = 12;
+  for (const s of [-1, 1]) {
+    const x0 = s * 6.02, y0 = 1.04, z0 = 0.25;
+    for (let i = 0; i < segs; i++) {
+      const t0 = i / segs, t1 = (i + 1) / segs;
+      const w0 = 0.045 + t0 * 0.16, w1 = 0.045 + t1 * 0.16;
+      const zA = z0 - t0 * len, zB = z0 - t1 * len;
+      const a0 = Math.pow(1 - t0, 1.9), a1 = Math.pow(1 - t1, 1.9);
+      // r = lengthwise fade, g = 1 at core / 0 at ribbon edge for gossamer soft falloff
+      const cA0 = [a0, 1.0, 0], cA1 = [a1, 1.0, 0];
+      const eA0 = [a0, 0.0, 0], eA1 = [a1, 0.0, 0];
+      // left half & right half from center core so edges feather to 0 alpha
+      b.triNC([x0, y0, zA], [x0 + w0, y0, zA], [x0 + w1, y0, zB], up, up, up, cA0, eA0, eA1);
+      b.triNC([x0, y0, zA], [x0 + w1, y0, zB], [x0, y0, zB], up, up, up, cA0, eA1, cA1);
+      b.triNC([x0 - w0, y0, zA], [x0, y0, zA], [x0, y0, zB], up, up, up, eA0, cA0, cA1);
+      b.triNC([x0 - w0, y0, zA], [x0, y0, zB], [x0 - w1, y0, zB], up, up, up, eA0, cA1, eA1);
+    }
+  }
   return b.data;
 }
 

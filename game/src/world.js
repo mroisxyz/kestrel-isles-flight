@@ -3,7 +3,7 @@ import { MeshBuilder } from './gl.js';
 
 export const RUNWAY = { x: 0, z: 0, halfW: 22, halfL: 620, h: 18 };
 export const WORLD_HALF = 3600;
-const GRID = 240;
+const GRID = 280;
 
 function hash(ix, iz, seed) {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 1442695041)) | 0;
@@ -98,20 +98,23 @@ export function buildTerrain() {
       N[i].push([nx / l, ny / l, nz / l]);
     }
   }
+  const C = [];
+  for (let i = 0; i <= GRID; i++) {
+    C.push([]);
+    const x = -WORLD_HALF + i * cell;
+    for (let k = 0; k <= GRID; k++) {
+      const z = -WORLD_HALF + k * cell;
+      C[i].push(groundColor(H[i][k], N[i][k][1], x, z));
+    }
+  }
   const b = new MeshBuilder();
-  const colAt = (i, k) => {
-    const x = -WORLD_HALF + i * cell, z = -WORLD_HALF + k * cell;
-    return groundColor(H[i][k], N[i][k][1], x, z);
-  };
   for (let i = 0; i < GRID; i++)
     for (let k = 0; k < GRID; k++) {
       const x0 = -WORLD_HALF + i * cell, z0 = -WORLD_HALF + k * cell, x1 = x0 + cell, z1 = z0 + cell;
       const p00 = [x0, H[i][k], z0], p10 = [x1, H[i + 1][k], z0], p01 = [x0, H[i][k + 1], z1], p11 = [x1, H[i + 1][k + 1], z1];
       if (Math.max(p00[1], p10[1], p01[1], p11[1]) < -18) continue;
-      // use smooth vertex normals on terrain so shader micro-normals sharpen ridges cleanly without blocky triangle steps
-      const cAvg = groundColor((p00[1] + p10[1] + p01[1] + p11[1]) / 4, (N[i][k][1] + N[i + 1][k + 1][1]) / 2, x0, z0);
-      b.triN(p00, p10, p11, N[i][k], N[i + 1][k], N[i + 1][k + 1], cAvg);
-      b.triN(p00, p11, p01, N[i][k], N[i + 1][k + 1], N[i][k + 1], cAvg);
+      b.triNC(p00, p10, p11, N[i][k], N[i + 1][k], N[i + 1][k + 1], C[i][k], C[i + 1][k], C[i + 1][k + 1]);
+      b.triNC(p00, p11, p01, N[i][k], N[i + 1][k + 1], N[i][k + 1], C[i][k], C[i + 1][k + 1], C[i][k + 1]);
     }
   return b.data;
 }
@@ -130,8 +133,8 @@ function waterDepthColor(depth) {
 export function buildWater() {
   const b = new MeshBuilder();
   const up = [0, 1, 0];
-  // fine inner grid around the islands with smooth per-vertex depth colors
-  const inner = 4200, nIn = 96, stepIn = (inner * 2) / nIn;
+  // fine inner grid around the islands with smooth per-vertex depth colors for exact shoreline surf
+  const inner = 4200, nIn = 112, stepIn = (inner * 2) / nIn;
   const C = [];
   for (let i = 0; i <= nIn; i++) {
     C.push([]);
@@ -163,9 +166,10 @@ export function buildWater() {
   return b.data;
 }
 
-/** Forests, villages, sailboats, airfield buildings and runway markings. Returns { solid, glow }. */
+/** Forests, villages, sailboats, airfield buildings and runway markings. Returns { solid, foliage, glow }. */
 export function buildProps() {
   const b = new MeshBuilder();
+  const f = new MeshBuilder();
   const g = new MeshBuilder();
   const R = RUNWAY, y = R.h;
 
@@ -268,28 +272,44 @@ export function buildProps() {
     b.quad(P(0, 2.2, 0.8), P(0, 15, 0.8), P(0, 3.6, 6.8), P(0, 2.2, 6.8), [0.94, 0.95, 0.98], P(-1, 7, 3));
   }
 
-  // multi-tiered pine and broadleaf forests
+  // grounded multi-tiered conifer pines and clustered broadleaf trees (dedicated backlit foliage mesh)
+  const trunkCol = [0.24, 0.16, 0.10];
   for (let gx = -2600; gx < 2600; gx += 32)
     for (let gz = -2600; gz < 2600; gz += 32) {
-      const x = gx + (hash(gx, gz, 11) - 0.5) * 28, z = gz + (hash(gx, gz, 12) - 0.5) * 28;
+      const x = gx + (hash(gx, gz, 11) - 0.5) * 26, z = gz + (hash(gx, gz, 12) - 0.5) * 26;
       if (fbm(x / 380, z / 380, 31) < 0.52) continue;
       const h = terrainHeight(x, z);
-      if (h < 12 || h > 340) continue;
+      if (h < 13 || h > 340) continue;
       if (Math.abs(x) < 280 && Math.abs(z) < 900) continue;
-      const s = 0.72 + hash(gx, gz, 13) * 0.85;
-      const pine = h > 135;
+      // check slope so trees never overhang sheer cliffs
+      const hDx = Math.abs(terrainHeight(x + 8, z) - terrainHeight(x - 8, z)) / 16;
+      const hDz = Math.abs(terrainHeight(x, z + 8) - terrainHeight(x, z - 8)) / 16;
+      if (Math.hypot(hDx, hDz) > 0.62) continue;
+      const s = 0.72 + hash(gx, gz, 13) * 0.82;
+      const rot = hash(gx, gz, 15) * 6.28;
+      const pine = h > 115;
+      // embed trunk deeply into slope (-3.0m) so zero trees ever float
+      b.cyl(x, h + 1.8 * s, z, 0.9 * s, 0.45 * s, 9.5 * s, 6, trunkCol, 'y', false, true);
       if (pine) {
-        const c1 = [0.10, 0.28 + hash(gx, gz, 14) * 0.08, 0.14];
-        const c2 = [0.13, 0.34 + hash(gx, gz, 14) * 0.07, 0.16];
-        const rot = hash(gx, gz, 15) * 3;
-        b.cone(x, h - 1, z, 5.5 * s, 13 * s, c1, 6, rot);
-        b.cone(x, h + 6.5 * s, z, 4.0 * s, 13 * s, c2, 6, rot + 0.5);
+        const hue = (hash(gx, gz, 14) - 0.5) * 0.06;
+        const c1 = [0.09 + hue * 0.4, 0.24 + hue, 0.12];
+        const c2 = [0.11 + hue * 0.4, 0.29 + hue, 0.14];
+        const c3 = [0.14 + hue * 0.4, 0.34 + hue, 0.15];
+        f.cone(x, h + 1.2 * s, z, 5.4 * s, 10.5 * s, c1, 7, rot);
+        f.cone(x, h + 6.2 * s, z, 4.3 * s, 9.8 * s, c2, 7, rot + 0.45);
+        f.cone(x, h + 11.0 * s, z, 3.0 * s, 8.8 * s, c3, 7, rot + 0.9);
       } else {
-        const col = [0.18 + hash(gx, gz, 14) * 0.09, 0.42 + hash(gx, gz, 16) * 0.06, 0.14];
-        b.blob(x, h + 7 * s, z, 6.4 * s, 5.8 * s, 6.4 * s, col);
+        const hue = (hash(gx, gz, 14) - 0.5) * 0.08;
+        const cMain = [0.16 + hue * 0.6, 0.34 + hue, 0.12];
+        const cSun = [0.22 + hue * 0.7, 0.41 + hue, 0.14];
+        const cLow = [0.12 + hue * 0.5, 0.27 + hue, 0.10];
+        const ca = Math.cos(rot), sa = Math.sin(rot);
+        f.blob(x, h + 6.6 * s, z, 5.4 * s, 4.6 * s, 5.4 * s, cMain);
+        f.blob(x + ca * 2.6 * s, h + 5.4 * s, z + sa * 2.6 * s, 4.2 * s, 3.4 * s, 4.2 * s, cLow);
+        f.blob(x - sa * 2.2 * s, h + 8.0 * s, z + ca * 2.2 * s, 3.8 * s, 3.2 * s, 3.8 * s, cSun);
       }
     }
-  return { solid: b.data, glow: g.data };
+  return { solid: b.data, foliage: f.data, glow: g.data };
 }
 
 export function buildClouds() {
@@ -314,7 +334,15 @@ export function buildClouds() {
 
 export function buildRing() {
   const b = new MeshBuilder();
-  b.torus(20, 2.3, 36, 10, [1, 1, 1]);
+  // inner glowing energy torus
+  b.torus(19.6, 1.55, 40, 10, [1.0, 0.96, 0.86]);
+  // 4 sleek structural air-race pylon fins at cardinal points
+  const fin = [0.22, 0.24, 0.28];
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    b.box(ca * 21.8, sa * 21.8, 0, Math.abs(ca) > 0.5 ? 3.2 : 1.8, Math.abs(sa) > 0.5 ? 3.2 : 1.8, 4.2, fin);
+  }
   return b.data;
 }
 

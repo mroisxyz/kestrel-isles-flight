@@ -442,22 +442,22 @@ function drawTitle(ctx, w, h, s) {
 }
 
 function drawResult(ctx, w, h, s) {
-  ctx.fillStyle = 'rgba(4,10,20,0.55)';
+  ctx.fillStyle = 'rgba(4,10,20,0.16)';
   ctx.fillRect(0, 0, w, h);
-  const bw = 440, bh = 300, x = w / 2 - bw / 2, y = h / 2 - bh / 2 - 60;
-  ctx.fillStyle = 'rgba(10,18,30,0.92)';
+  const bw = 384, bh = 248, x = w / 2 - bw / 2, y = 76;
+  ctx.fillStyle = 'rgba(8,15,26,0.88)';
   ctx.strokeStyle = s.result.ok ? AMBER : '#ff4a3a';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.roundRect(x, y, bw, bh, 16);
+  ctx.roundRect(x, y, bw, bh, 14);
   ctx.fill();
   ctx.stroke();
-  text(ctx, s.result.title, w / 2, y + 54, 38, s.result.ok ? AMBER : '#ff6a5a', 'center', 800);
-  text(ctx, s.result.sub, w / 2, y + 84, 15, '#cfe6ff', 'center', 500);
+  text(ctx, s.result.title, w / 2, y + 40, 30, s.result.ok ? AMBER : '#ff6a5a', 'center', 800);
+  text(ctx, s.result.sub, w / 2, y + 62, 13, '#cfe6ff', 'center', 500);
   s.result.lines.forEach(([k, v], i) => {
-    text(ctx, k, x + 50, y + 124 + i * 28, 16, '#9fd8ff', 'left', 600);
-    text(ctx, v, x + bw - 50, y + 124 + i * 28, 16, '#ffffff', 'right', 700);
+    text(ctx, k, x + 36, y + 92 + i * 23, 14, '#9fd8ff', 'left', 600);
+    text(ctx, v, x + bw - 36, y + 92 + i * 23, 14, '#ffffff', 'right', 700);
   });
-  text(ctx, `SCORE ${s.result.score}`, w / 2, y + bh - 26, 26, '#ffffff', 'center', 800);
-  text(ctx, 'Press R to fly again', w / 2, y + bh + 30, 16, '#cfe6ff', 'center', 600);
+  text(ctx, `SCORE ${s.result.score}`, w / 2, y + bh - 34, 22, '#ffffff', 'center', 800);
+  text(ctx, 'Press R to fly again', w / 2, y + bh - 12, 12, '#9fd8ff', 'center', 600);
 }

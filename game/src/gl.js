@@ -57,6 +57,17 @@ export const mat4 = {
     m[14] = (2 * far * near) / (near - far);
     return m;
   },
+  ortho(l, r, b, t, n, f) {
+    const m = new Float32Array(16);
+    m[0] = 2 / (r - l);
+    m[5] = 2 / (t - b);
+    m[10] = -2 / (f - n);
+    m[12] = -(r + l) / (r - l);
+    m[13] = -(t + b) / (t - b);
+    m[14] = -(f + n) / (f - n);
+    m[15] = 1;
+    return m;
+  },
   lookAt(eye, target, up) {
     const z = v3.norm(v3.sub(eye, target));
     const x = v3.norm(v3.cross(up, z));
