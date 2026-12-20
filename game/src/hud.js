@@ -4,10 +4,15 @@ const GREEN = '#7dffb0';
 const AMBER = '#ffc24a';
 
 function text(ctx, s, x, y, size, color = GREEN, align = 'center', weight = 600) {
+  ctx.save();
   ctx.font = `${weight} ${size}px "Segoe UI", system-ui, sans-serif`;
   ctx.textAlign = align;
+  ctx.shadowColor = 'rgba(0,0,0,0.65)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 1;
   ctx.fillStyle = color;
   ctx.fillText(s, x, y);
+  ctx.restore();
 }
 
 function headingTape(ctx, w, hdg) {
@@ -102,25 +107,42 @@ function pitchLadder(ctx, w, h, pitch, roll, fov) {
 
 function gauge(ctx, x, y, r, label, draw) {
   ctx.save();
-  const grad = ctx.createRadialGradient(x, y, r * 0.2, x, y, r);
-  grad.addColorStop(0, '#1b2430');
-  grad.addColorStop(1, '#070a0f');
-  ctx.shadowColor = 'rgba(120,220,255,0.65)';
+  const grad = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
+  grad.addColorStop(0, '#1e2938');
+  grad.addColorStop(1, '#05080c');
+  ctx.shadowColor = 'rgba(110,215,255,0.65)';
   ctx.shadowBlur = 14;
   ctx.fillStyle = grad;
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fill();
   ctx.shadowBlur = 0;
-  ctx.strokeStyle = '#8a96a6';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = '#9aa8b8';
+  ctx.lineWidth = 3.2;
   ctx.stroke();
+  ctx.strokeStyle = 'rgba(20,28,38,0.85)';
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.arc(x, y, r - 3, 0, Math.PI * 2);
+  ctx.arc(x, y, r - 2.6, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(x, y, r - 3.2, 0, Math.PI * 2);
   ctx.clip();
   draw();
+  // subtle curved instrument glass glare
+  const glare = ctx.createLinearGradient(x - r, y - r, x + r * 0.4, y + r * 0.2);
+  glare.addColorStop(0, 'rgba(255,255,255,0.22)');
+  glare.addColorStop(0.45, 'rgba(255,255,255,0.04)');
+  glare.addColorStop(0.5, 'rgba(255,255,255,0)');
+  ctx.fillStyle = glare;
+  ctx.beginPath();
+  ctx.arc(x, y - r * 0.12, r * 0.98, Math.PI * 1.05, Math.PI * 1.95);
+  ctx.closePath();
+  ctx.fill();
   ctx.restore();
-  text(ctx, label, x, y + r + 14, 10, '#9fd8ff');
+  ctx.restore();
+  text(ctx, label, x, y + r + 14, 10, '#bfe4ff');
 }
 
 function dial(ctx, x, y, r, ticks, major, value, max, unit, digits) {
@@ -347,12 +369,16 @@ function guideArrow(ctx, w, h, s) {
   const inside = ahead && Math.abs(dx) < w * 0.42 && Math.abs(dy) < h * 0.35;
   ctx.save();
   if (inside) {
-    ctx.strokeStyle = '#ff8a1c';
-    ctx.lineWidth = 2;
+    const s2 = 28, c2 = 9;
+    ctx.strokeStyle = '#ff9422';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.rect(gx - 26, gy - 26, 52, 52);
+    ctx.moveTo(gx - s2, gy - s2 + c2); ctx.lineTo(gx - s2, gy - s2); ctx.lineTo(gx - s2 + c2, gy - s2);
+    ctx.moveTo(gx + s2 - c2, gy - s2); ctx.lineTo(gx + s2, gy - s2); ctx.lineTo(gx + s2, gy - s2 + c2);
+    ctx.moveTo(gx + s2, gy + s2 - c2); ctx.lineTo(gx + s2, gy + s2); ctx.lineTo(gx + s2 - c2, gy + s2);
+    ctx.moveTo(gx - s2 + c2, gy + s2); ctx.lineTo(gx - s2, gy + s2); ctx.lineTo(gx - s2, gy + s2 - c2);
     ctx.stroke();
-    text(ctx, `${Math.round(s.nextDist)} m`, gx, gy + 42, 12, '#ff8a1c');
+    text(ctx, `${Math.round(s.nextDist)} m`, gx, gy + 44, 12, '#ffb048', 'center', 700);
   } else {
     const a = Math.atan2(ahead ? dy : -dy, ahead ? dx : -dx);
     ctx.translate(cx + Math.cos(a) * 120, cy + Math.sin(a) * 120);

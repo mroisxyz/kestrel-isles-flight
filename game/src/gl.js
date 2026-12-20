@@ -198,6 +198,72 @@ export class MeshBuilder {
         this.quad(pt(i, j), pt(i + 1, j), pt(i + 1, j + 1), pt(i, j + 1), col, c);
       }
   }
+  /** A smooth-shaded or flat-shaded tapered cylinder/frustum along axis ('z' or 'y'). */
+  cyl(cx, cy, cz, r0, r1, len, sides, col, axis = 'z', cap = true, smooth = true) {
+    const h = len / 2;
+    const ring = (t, r) => {
+      const pts = [];
+      for (let i = 0; i < sides; i++) {
+        const a = (i / sides) * Math.PI * 2;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        if (axis === 'y') pts.push([cx + ca * r, cy + t, cz + sa * r]);
+        else pts.push([cx + ca * r, cy + sa * r, cz + t]);
+      }
+      return pts;
+    };
+    const nrm = (a) => {
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const slope = (r0 - r1) / (len || 1);
+      if (axis === 'y') return v3.norm([ca, slope, sa]);
+      return v3.norm([ca, sa, slope]);
+    };
+    const p0 = ring(-h, r0), p1 = ring(h, r1);
+    const pushV = (p, n) => this.data.push(p[0], p[1], p[2], n[0], n[1], n[2], col[0], col[1], col[2]);
+    for (let i = 0; i < sides; i++) {
+      const j = (i + 1) % sides;
+      if (smooth) {
+        const n0 = nrm((i / sides) * Math.PI * 2), n1 = nrm((j / sides) * Math.PI * 2);
+        pushV(p0[i], n0); pushV(p0[j], n1); pushV(p1[j], n1);
+        pushV(p0[i], n0); pushV(p1[j], n1); pushV(p1[i], n0);
+      } else {
+        this.quad(p0[i], p0[j], p1[j], p1[i], col, [cx, cy, cz]);
+      }
+    }
+    if (cap) {
+      const c0 = axis === 'y' ? [cx, cy - h, cz] : [cx, cy, cz - h];
+      const c1 = axis === 'y' ? [cx, cy + h, cz] : [cx, cy, cz + h];
+      const n0 = axis === 'y' ? [0, -1, 0] : [0, 0, -1];
+      const n1 = axis === 'y' ? [0, 1, 0] : [0, 0, 1];
+      if (r0 > 0.001) {
+        for (let i = 0; i < sides; i++) {
+          const j = (i + 1) % sides;
+          pushV(c0, n0); pushV(p0[j], n0); pushV(p0[i], n0);
+        }
+      }
+      if (r1 > 0.001) {
+        for (let i = 0; i < sides; i++) {
+          const j = (i + 1) % sides;
+          pushV(c1, n1); pushV(p1[i], n1); pushV(p1[j], n1);
+        }
+      }
+    }
+  }
+  /** A smooth triangle pushing vertex normals directly. */
+  triN(a, b, c, na, nb, nc, col) {
+    this.data.push(
+      a[0], a[1], a[2], na[0], na[1], na[2], col[0], col[1], col[2],
+      b[0], b[1], b[2], nb[0], nb[1], nb[2], col[0], col[1], col[2],
+      c[0], c[1], c[2], nc[0], nc[1], nc[2], col[0], col[1], col[2],
+    );
+  }
+  /** A smooth triangle with per-vertex colors for seamless gradients. */
+  triNC(a, b, c, na, nb, nc, ca, cb, cc) {
+    this.data.push(
+      a[0], a[1], a[2], na[0], na[1], na[2], ca[0], ca[1], ca[2],
+      b[0], b[1], b[2], nb[0], nb[1], nb[2], cb[0], cb[1], cb[2],
+      c[0], c[1], c[2], nc[0], nc[1], nc[2], cc[0], cc[1], cc[2],
+    );
+  }
 }
 
 /** A static GPU mesh drawn as plain triangles. */

@@ -1,9 +1,9 @@
-// The Kestrel Isles: a seeded island archipelago, its airfield, villages, forests, clouds and the ring course.
+// The Kestrel Isles: a seeded island archipelago, its airfield, villages, forests, sailboats, clouds and ring course.
 import { MeshBuilder } from './gl.js';
 
 export const RUNWAY = { x: 0, z: 0, halfW: 22, halfL: 620, h: 18 };
 export const WORLD_HALF = 3600;
-const GRID = 180;
+const GRID = 240;
 
 function hash(ix, iz, seed) {
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263) + Math.imul(seed, 1442695041)) | 0;
@@ -43,6 +43,8 @@ export function terrainHeight(x, z) {
   let h = (fbm(x / 1100, z / 1100, 7) - 0.36) * 430;
   h += 720 * Math.exp(-((x + 700) ** 2 + (z + 950) ** 2) / 650 ** 2) * (0.55 + 0.6 * fbm(x / 300, z / 300, 3));
   h += 400 * Math.exp(-((x - 1150) ** 2 + (z + 150) ** 2) / 420 ** 2) * (0.6 + 0.5 * fbm(x / 250, z / 250, 5));
+  // secondary craggy ridge for sharper silhouette
+  h += 190 * Math.exp(-((x + 1450) ** 2 + (z - 350) ** 2) / 480 ** 2) * (0.5 + 0.7 * fbm(x / 210, z / 210, 19));
   h = h * mask - 70 * (1 - mask);
   // a ring of small islets out to sea
   const islet = fbm(x / 420, z / 420, 41);
@@ -63,16 +65,17 @@ export function onRunway(x, z) {
 }
 
 function groundColor(h, slope, x, z) {
-  const j = (hash(Math.floor(x / 37), Math.floor(z / 37), 9) - 0.5) * 0.08;
-  if (h < 1.5) return [0.76 + j, 0.7 + j, 0.5];
-  if (h < 9) return [0.86 + j, 0.8 + j, 0.58 + j];
-  if (slope < 0.72 && h > 60) return [0.47 + j, 0.45 + j, 0.42 + j];
-  if (h > 470) return [0.95, 0.96, 0.98];
-  if (h > 330) return [0.55 + j, 0.53 + j, 0.48];
-  const meadow = fbm(x / 500, z / 500, 23);
-  if (meadow > 0.56 && h < 160) return [0.62 + j, 0.68 + j, 0.3];
-  if (h > 170) return [0.25 + j, 0.45 + j, 0.2];
-  return [0.33 + j, 0.58 + j, 0.24];
+  const j = (hash(Math.floor(x / 29), Math.floor(z / 29), 9) - 0.5) * 0.06;
+  if (h < 1.5) return [0.70 + j, 0.64 + j, 0.45];
+  if (h < 8.5) return [0.85 + j, 0.78 + j, 0.55 + j];
+  if (h > 455 && slope > 0.64) return [0.95, 0.97, 1.0];
+  if (h > 495) return [0.93, 0.96, 1.0];
+  if (slope < 0.74 && h > 55) return [0.42 + j, 0.40 + j, 0.38 + j];
+  if (h > 325) return [0.49 + j, 0.47 + j, 0.43];
+  const meadow = fbm(x / 460, z / 460, 23);
+  if (meadow > 0.55 && h < 165) return [0.48 + j, 0.60 + j, 0.24];
+  if (h > 170) return [0.20 + j, 0.40 + j, 0.16];
+  return [0.28 + j, 0.52 + j, 0.20];
 }
 
 export function buildTerrain() {
@@ -82,124 +85,228 @@ export function buildTerrain() {
     H.push([]);
     for (let k = 0; k <= GRID; k++) H[i].push(terrainHeight(-WORLD_HALF + i * cell, -WORLD_HALF + k * cell));
   }
+  const N = [];
+  for (let i = 0; i <= GRID; i++) {
+    N.push([]);
+    for (let k = 0; k <= GRID; k++) {
+      const hL = H[Math.max(0, i - 1)][k];
+      const hR = H[Math.min(GRID, i + 1)][k];
+      const hD = H[i][Math.max(0, k - 1)];
+      const hU = H[i][Math.min(GRID, k + 1)];
+      const nx = hL - hR, ny = cell * 2, nz = hD - hU;
+      const l = Math.hypot(nx, ny, nz) || 1;
+      N[i].push([nx / l, ny / l, nz / l]);
+    }
+  }
   const b = new MeshBuilder();
+  const colAt = (i, k) => {
+    const x = -WORLD_HALF + i * cell, z = -WORLD_HALF + k * cell;
+    return groundColor(H[i][k], N[i][k][1], x, z);
+  };
   for (let i = 0; i < GRID; i++)
     for (let k = 0; k < GRID; k++) {
       const x0 = -WORLD_HALF + i * cell, z0 = -WORLD_HALF + k * cell, x1 = x0 + cell, z1 = z0 + cell;
       const p00 = [x0, H[i][k], z0], p10 = [x1, H[i + 1][k], z0], p01 = [x0, H[i][k + 1], z1], p11 = [x1, H[i + 1][k + 1], z1];
-      if (Math.max(p00[1], p10[1], p01[1], p11[1]) < -20) continue;
-      for (const t of [[p00, p10, p11], [p00, p11, p01]]) {
-        const hAvg = (t[0][1] + t[1][1] + t[2][1]) / 3;
-        const e1 = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]];
-        const e2 = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]];
-        const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-        const slope = Math.abs(n[1]) / Math.hypot(...n);
-        b.tri(t[0], t[1], t[2], groundColor(hAvg, slope, t[0][0], t[0][2]));
-      }
+      if (Math.max(p00[1], p10[1], p01[1], p11[1]) < -18) continue;
+      // use smooth vertex normals on terrain so shader micro-normals sharpen ridges cleanly without blocky triangle steps
+      const cAvg = groundColor((p00[1] + p10[1] + p01[1] + p11[1]) / 4, (N[i][k][1] + N[i + 1][k + 1][1]) / 2, x0, z0);
+      b.triN(p00, p10, p11, N[i][k], N[i + 1][k], N[i + 1][k + 1], cAvg);
+      b.triN(p00, p11, p01, N[i][k], N[i + 1][k + 1], N[i][k + 1], cAvg);
     }
   return b.data;
+}
+
+function waterDepthColor(depth) {
+  // depth >= 0 means metres below sea level; negative means tucked under shoreline
+  if (depth < 0.8) return [0.78, 0.90, 0.88]; // shoreline surf tint
+  const shallow = smooth(0.8, 18, depth);
+  const mid = smooth(18, 55, depth);
+  const r = 0.14 * (1 - shallow) + 0.05 * shallow * (1 - mid) + 0.025 * mid;
+  const g = 0.56 * (1 - shallow) + 0.34 * shallow * (1 - mid) + 0.13 * mid;
+  const bl = 0.58 * (1 - shallow) + 0.44 * shallow * (1 - mid) + 0.28 * mid;
+  return [r, g, bl];
 }
 
 export function buildWater() {
   const b = new MeshBuilder();
-  const S = 40000, n = 8, step = (S * 2) / n;
-  for (let i = 0; i < n; i++)
-    for (let k = 0; k < n; k++) {
-      const x0 = -S + i * step, z0 = -S + k * step;
-      b.quad([x0, 0, z0], [x0 + step, 0, z0], [x0 + step, 0, z0 + step], [x0, 0, z0 + step], [0.12, 0.38, 0.55]);
+  const up = [0, 1, 0];
+  // fine inner grid around the islands with smooth per-vertex depth colors
+  const inner = 4200, nIn = 96, stepIn = (inner * 2) / nIn;
+  const C = [];
+  for (let i = 0; i <= nIn; i++) {
+    C.push([]);
+    const x = -inner + i * stepIn;
+    for (let k = 0; k <= nIn; k++) {
+      const z = -inner + k * stepIn;
+      const d = Math.max(-2, -terrainHeight(x, z));
+      C[i].push(waterDepthColor(d));
     }
+  }
+  for (let i = 0; i < nIn; i++)
+    for (let k = 0; k < nIn; k++) {
+      const x0 = -inner + i * stepIn, z0 = -inner + k * stepIn, x1 = x0 + stepIn, z1 = z0 + stepIn;
+      b.triNC([x0, 0, z0], [x1, 0, z0], [x1, 0, z1], up, up, up, C[i][k], C[i + 1][k], C[i + 1][k + 1]);
+      b.triNC([x0, 0, z0], [x1, 0, z1], [x0, 0, z1], up, up, up, C[i][k], C[i + 1][k + 1], C[i][k + 1]);
+    }
+  // outer ocean apron extending to the horizon
+  const S = 42000, deep = waterDepthColor(80);
+  const ring = [
+    [-S, -S, S, -inner],
+    [-S, inner, S, S],
+    [-S, -inner, -inner, inner],
+    [inner, -inner, S, inner],
+  ];
+  for (const [x0, z0, x1, z1] of ring) {
+    b.triN([x0, 0, z0], [x1, 0, z0], [x1, 0, z1], up, up, up, deep);
+    b.triN([x0, 0, z0], [x1, 0, z1], [x0, 0, z1], up, up, up, deep);
+  }
   return b.data;
 }
 
-/** Forests, villages, the airfield buildings and runway paint. Returns { solid, glow } vertex data. */
+/** Forests, villages, sailboats, airfield buildings and runway markings. Returns { solid, glow }. */
 export function buildProps() {
   const b = new MeshBuilder();
   const g = new MeshBuilder();
   const R = RUNWAY, y = R.h;
-  // runway asphalt, shoulders, paint
-  b.quad([-R.halfW - 6, y + 0.08, -R.halfL - 20], [R.halfW + 6, y + 0.08, -R.halfL - 20], [R.halfW + 6, y + 0.08, R.halfL + 20], [-R.halfW - 6, y + 0.08, R.halfL + 20], [0.55, 0.56, 0.5]);
-  b.quad([-R.halfW, y + 0.15, -R.halfL], [R.halfW, y + 0.15, -R.halfL], [R.halfW, y + 0.15, R.halfL], [-R.halfW, y + 0.15, R.halfL], [0.2, 0.21, 0.23]);
+
+  // runway gravel shoulders, dark weathered asphalt, centreline & edge lines
+  b.quad([-R.halfW - 7, y + 0.08, -R.halfL - 24], [R.halfW + 7, y + 0.08, -R.halfL - 24], [R.halfW + 7, y + 0.08, R.halfL + 24], [-R.halfW - 7, y + 0.08, R.halfL + 24], [0.48, 0.49, 0.43]);
+  b.quad([-R.halfW, y + 0.15, -R.halfL], [R.halfW, y + 0.15, -R.halfL], [R.halfW, y + 0.15, R.halfL], [-R.halfW, y + 0.15, R.halfL], [0.16, 0.17, 0.19]);
   const white = [0.95, 0.95, 0.92];
-  for (let z = -R.halfL + 90; z < R.halfL - 90; z += 50) b.quad([-0.8, y + 0.2, z], [0.8, y + 0.2, z], [0.8, y + 0.2, z + 28], [-0.8, y + 0.2, z + 28], white);
+  const rubber = [0.09, 0.09, 0.10];
+  // tire rubber touchdown skid marks
+  for (const end of [-1, 1]) {
+    for (const s of [-1, 1]) {
+      const z0 = end * (R.halfL - 95);
+      const z1 = end * (R.halfL - 270);
+      b.quad([s * 5.2 - 1.6, y + 0.18, Math.min(z0, z1)], [s * 5.2 + 1.6, y + 0.18, Math.min(z0, z1)], [s * 5.2 + 1.6, y + 0.18, Math.max(z0, z1)], [s * 5.2 - 1.6, y + 0.18, Math.max(z0, z1)], rubber);
+    }
+  }
+  for (let z = -R.halfL + 90; z < R.halfL - 90; z += 50) b.quad([-0.85, y + 0.2, z], [0.85, y + 0.2, z], [0.85, y + 0.2, z + 28], [-0.85, y + 0.2, z + 28], white);
   for (const end of [-1, 1]) {
     for (let s = -7; s <= 7; s++) {
       if (s === 0) continue;
       const x = s * 2.7, z = end * (R.halfL - 8);
       b.quad([x - 0.9, y + 0.2, z - 22], [x + 0.9, y + 0.2, z - 22], [x + 0.9, y + 0.2, z + 6], [x - 0.9, y + 0.2, z + 6], white);
     }
-    // aiming point blocks
     for (const s of [-1, 1]) {
       const z = end * (R.halfL - 150);
-      b.quad([s * 9 - 2, y + 0.2, z - 25], [s * 9 + 2, y + 0.2, z - 25], [s * 9 + 2, y + 0.2, z + 25], [s * 9 - 2, y + 0.2, z + 25], white);
+      b.quad([s * 9 - 2.4, y + 0.2, z - 26], [s * 9 + 2.4, y + 0.2, z - 26], [s * 9 + 2.4, y + 0.2, z + 26], [s * 9 - 2.4, y + 0.2, z + 26], white);
     }
   }
-  b.quad([-R.halfW, y + 0.2, -R.halfL], [-R.halfW + 0.8, y + 0.2, -R.halfL], [-R.halfW + 0.8, y + 0.2, R.halfL], [-R.halfW, y + 0.2, R.halfL], white);
-  b.quad([R.halfW - 0.8, y + 0.2, -R.halfL], [R.halfW, y + 0.2, -R.halfL], [R.halfW, y + 0.2, R.halfL], [R.halfW - 0.8, y + 0.2, R.halfL], white);
-  // edge and approach lights
-  for (let z = -R.halfL; z <= R.halfL; z += 60) for (const s of [-1, 1]) g.box(s * (R.halfW + 2), y + 0.6, z, 0.9, 0.9, 0.9, [1, 0.85, 0.45]);
-  for (let k = 1; k <= 10; k++) for (let s = -2; s <= 2; s++) g.box(s * 4, y + 1, R.halfL + 30 + k * 30, 1.1, 1.1, 1.1, k % 2 ? [1, 1, 0.9] : [1, 0.3, 0.2]);
-  for (let s = -3; s <= 3; s++) g.box(s * 6, y + 0.6, R.halfL + 4, 1, 1, 1, [0.3, 1, 0.4]);
-  // taxiway, apron, hangars and tower to the west
-  b.quad([-R.halfW, y + 0.12, -40], [-130, y + 0.12, -40], [-130, y + 0.12, -10], [-R.halfW, y + 0.12, -10], [0.3, 0.31, 0.32]);
-  b.quad([-230, y + 0.12, -160], [-130, y + 0.12, -160], [-130, y + 0.12, 120], [-230, y + 0.12, 120], [0.36, 0.37, 0.38]);
+  b.quad([-R.halfW, y + 0.2, -R.halfL], [-R.halfW + 0.85, y + 0.2, -R.halfL], [-R.halfW + 0.85, y + 0.2, R.halfL], [-R.halfW, y + 0.2, R.halfL], white);
+  b.quad([R.halfW - 0.85, y + 0.2, -R.halfL], [R.halfW, y + 0.2, -R.halfL], [R.halfW, y + 0.2, R.halfL], [R.halfW - 0.85, y + 0.2, R.halfL], white);
+
+  // edge, threshold, approach & PAPI glide-slope lights
+  for (let z = -R.halfL; z <= R.halfL; z += 55) for (const s of [-1, 1]) g.box(s * (R.halfW + 2.2), y + 0.7, z, 0.9, 0.9, 0.9, [1, 0.85, 0.42]);
+  for (let k = 1; k <= 12; k++) for (let s = -2; s <= 2; s++) g.box(s * 4, y + 1.0, R.halfL + 30 + k * 28, 1.1, 1.1, 1.1, k % 2 ? [1, 1, 0.9] : [1, 0.28, 0.18]);
+  for (let s = -3; s <= 3; s++) g.box(s * 6, y + 0.6, R.halfL + 4, 1.0, 1.0, 1.0, [0.28, 1, 0.4]);
+  // PAPI lights (2 white, 2 red) on west side of aiming point
+  for (let p = 0; p < 4; p++) {
+    const col = p < 2 ? [1.0, 0.96, 0.85] : [1.0, 0.20, 0.15];
+    g.box(-R.halfW - 10 - p * 4.5, y + 1.2, R.halfL - 150, 1.8, 1.2, 1.8, col);
+  }
+
+  // taxiway, yellow centrelines, apron, hangars with open doors & control tower
+  b.quad([-R.halfW, y + 0.12, -45], [-130, y + 0.12, -45], [-130, y + 0.12, -10], [-R.halfW, y + 0.12, -10], [0.24, 0.25, 0.27]);
+  b.quad([-R.halfW, y + 0.18, -28.5], [-130, y + 0.18, -28.5], [-130, y + 0.18, -26.5], [-R.halfW, y + 0.18, -26.5], [0.95, 0.78, 0.18]);
+  b.quad([-235, y + 0.12, -165], [-130, y + 0.12, -165], [-130, y + 0.12, 125], [-235, y + 0.12, 125], [0.30, 0.31, 0.33]);
   for (let i = 0; i < 3; i++) {
     const z = -120 + i * 70;
-    b.box(-200, y + 9, z, 44, 18, 50, [0.72, 0.74, 0.78]);
-    b.taper(-200, y + 21, z, 44, 6, 50, 0.2, [0.62, 0.2, 0.17], 1);
+    b.box(-200, y + 9, z, 44, 18, 50, [0.76, 0.78, 0.81]);
+    b.box(-177.5, y + 6.5, z, 1.2, 13, 30, [0.14, 0.16, 0.19]); // hangar door recess
+    b.taper(-200, y + 21, z, 46, 6.5, 52, 0.18, [0.64, 0.20, 0.16], 1);
   }
-  b.box(-150, y + 14, 90, 9, 28, 9, [0.86, 0.85, 0.8]);
-  b.box(-150, y + 31, 90, 14, 6, 14, [0.2, 0.32, 0.42]);
-  g.box(-150, y + 35, 90, 2, 2, 2, [1, 0.2, 0.2]);
+  b.box(-150, y + 14, 90, 9.5, 28, 9.5, [0.88, 0.87, 0.82]);
+  b.box(-150, y + 29, 90, 15, 2.2, 15, [0.62, 0.64, 0.68]);
+  b.box(-150, y + 32.5, 90, 13.5, 5, 13.5, [0.14, 0.28, 0.42]); // cab glass
+  b.box(-150, y + 35.8, 90, 16, 1.8, 16, [0.62, 0.64, 0.68]);
+  g.box(-150, y + 38.2, 90, 1.8, 2.2, 1.8, [1.0, 0.2, 0.18]);
+
   // windsock pole
-  b.box(-60, y + 5, -300, 0.5, 10, 0.5, [0.9, 0.9, 0.9]);
+  b.cyl(-60, y + 5, -300, 0.25, 0.18, 10, 8, [0.92, 0.92, 0.92], 'y', true, true);
   b.taper(-60, y + 9.5, -303, 1.8, 1.8, 6, 0.4, [1, 0.45, 0.1], 0.4);
+
   // villages
-  const roofs = [[0.68, 0.22, 0.16], [0.3, 0.36, 0.55], [0.55, 0.34, 0.2], [0.75, 0.6, 0.3]];
+  const roofs = [[0.66, 0.22, 0.16], [0.26, 0.34, 0.52], [0.54, 0.34, 0.18], [0.72, 0.56, 0.28]];
   const village = (vx, vz, count, spread, seed) => {
     for (let i = 0; i < count; i++) {
       const x = vx + (hash(i, seed, 3) - 0.5) * spread, z = vz + (hash(i, seed, 4) - 0.5) * spread;
       const h = terrainHeight(x, z);
       if (h < 4 || onRunway(x, z) || Math.abs(x) < 70) continue;
       const w = 8 + hash(i, seed, 5) * 8, d = 8 + hash(i, seed, 6) * 6, ht = 5 + hash(i, seed, 7) * 5;
-      b.box(x, h + ht / 2, z, w, ht, d, [0.92, 0.88, 0.8]);
-      b.taper(x, h + ht + 2, z, w + 1, 4, d + 1, 0.05, roofs[i % 4], 1);
+      b.box(x, h + ht / 2, z, w, ht, d, [0.92, 0.88, 0.80]);
+      b.taper(x, h + ht + 2.2, z, w + 1.4, 4.4, d + 1.4, 0.08, roofs[i % 4], 1);
     }
   };
-  village(180, 120, 28, 260, 1);
-  village(-700, 1300, 22, 300, 2);
-  village(1250, 900, 18, 260, 3);
-  village(400, -1300, 14, 240, 4);
-  // lighthouse on the south cape
+  village(180, 120, 32, 270, 1);
+  village(-700, 1300, 24, 300, 2);
+  village(1250, 900, 20, 260, 3);
+  village(400, -1300, 16, 240, 4);
+
+  // smooth cylindrical striped lighthouse on the south cape
   const lx = 300, lz = 2050, lh = Math.max(terrainHeight(lx, lz), 2);
-  b.taper(lx, lh + 15, lz, 7, 30, 7, 0.6, [0.95, 0.95, 0.95], 0.6);
-  b.box(lx, lh + 22, lz, 5.2, 4, 5.2, [0.85, 0.15, 0.12]);
-  g.box(lx, lh + 32, lz, 4, 3, 4, [1, 0.95, 0.6]);
-  // forests
-  for (let gx = -2600; gx < 2600; gx += 34)
-    for (let gz = -2600; gz < 2600; gz += 34) {
-      const x = gx + (hash(gx, gz, 11) - 0.5) * 30, z = gz + (hash(gx, gz, 12) - 0.5) * 30;
-      if (fbm(x / 380, z / 380, 31) < 0.53) continue;
+  b.cyl(lx, lh + 10, lz, 4.2, 3.2, 20, 12, [0.95, 0.95, 0.95], 'y', true, true);
+  b.cyl(lx, lh + 21, lz, 3.3, 2.8, 7, 12, [0.88, 0.16, 0.12], 'y', true, true);
+  b.cyl(lx, lh + 27, lz, 2.8, 2.5, 6, 12, [0.95, 0.95, 0.95], 'y', true, true);
+  b.cyl(lx, lh + 32, lz, 3.4, 3.4, 1.4, 12, [0.22, 0.24, 0.28], 'y', true, true);
+  g.cyl(lx, lh + 34.5, lz, 2.1, 2.1, 3.6, 10, [1.0, 0.94, 0.62], 'y', true, true);
+  b.cone(lx, lh + 36.2, lz, 3.0, 3.2, [0.85, 0.16, 0.12], 12, 0);
+
+  // coastal sailboats/yachts scattered in the bays
+  const boats = [
+    [-420, 2250, 0.4], [-180, 1950, -0.7], [560, 2150, 1.1], [150, 2480, 0.2],
+    [1380, 1450, 2.1], [-1420, 1120, -1.5], [1620, -350, 0.9], [-980, -2050, 2.7],
+    [900, -1900, -0.4], [220, 1780, 1.6],
+  ];
+  for (const [bx, bz, rot] of boats) {
+    if (terrainHeight(bx, bz) > -3) continue;
+    const cs = Math.cos(rot), sn = Math.sin(rot);
+    const P = (lx2, ly2, lz2) => [bx + lx2 * cs - lz2 * sn, ly2, bz + lx2 * sn + lz2 * cs];
+    b.box(bx, 1.2, bz, 5.5, 2.0, 14, [0.95, 0.95, 0.96]);
+    b.quad(P(0, 2.2, 0), P(0, 19, 0), P(0, 4.2, -9.5), P(0, 2.2, -9.5), [0.98, 0.97, 0.94], P(1, 7, -3));
+    b.quad(P(0, 2.2, 0.8), P(0, 15, 0.8), P(0, 3.6, 6.8), P(0, 2.2, 6.8), [0.94, 0.95, 0.98], P(-1, 7, 3));
+  }
+
+  // multi-tiered pine and broadleaf forests
+  for (let gx = -2600; gx < 2600; gx += 32)
+    for (let gz = -2600; gz < 2600; gz += 32) {
+      const x = gx + (hash(gx, gz, 11) - 0.5) * 28, z = gz + (hash(gx, gz, 12) - 0.5) * 28;
+      if (fbm(x / 380, z / 380, 31) < 0.52) continue;
       const h = terrainHeight(x, z);
       if (h < 12 || h > 340) continue;
       if (Math.abs(x) < 280 && Math.abs(z) < 900) continue;
-      const s = 0.7 + hash(gx, gz, 13) * 0.8;
-      const pine = h > 150;
-      const col = pine ? [0.12, 0.33 + hash(gx, gz, 14) * 0.08, 0.17] : [0.2 + hash(gx, gz, 14) * 0.1, 0.45, 0.16];
-      if (pine) b.cone(x, h - 1, z, 5 * s, 18 * s, col, 5, hash(gx, gz, 15) * 3);
-      else b.blob(x, h + 7 * s, z, 6 * s, 6 * s, 6 * s, col);
+      const s = 0.72 + hash(gx, gz, 13) * 0.85;
+      const pine = h > 135;
+      if (pine) {
+        const c1 = [0.10, 0.28 + hash(gx, gz, 14) * 0.08, 0.14];
+        const c2 = [0.13, 0.34 + hash(gx, gz, 14) * 0.07, 0.16];
+        const rot = hash(gx, gz, 15) * 3;
+        b.cone(x, h - 1, z, 5.5 * s, 13 * s, c1, 6, rot);
+        b.cone(x, h + 6.5 * s, z, 4.0 * s, 13 * s, c2, 6, rot + 0.5);
+      } else {
+        const col = [0.18 + hash(gx, gz, 14) * 0.09, 0.42 + hash(gx, gz, 16) * 0.06, 0.14];
+        b.blob(x, h + 7 * s, z, 6.4 * s, 5.8 * s, 6.4 * s, col);
+      }
     }
   return { solid: b.data, glow: g.data };
 }
 
 export function buildClouds() {
   const b = new MeshBuilder();
-  for (let i = 0; i < 46; i++) {
-    const a = hash(i, 1, 77) * Math.PI * 2, r = 600 + hash(i, 2, 77) * 4200;
-    const cx = Math.cos(a) * r, cz = Math.sin(a) * r, cy = 650 + hash(i, 3, 77) * 350;
-    const parts = 3 + Math.floor(hash(i, 4, 77) * 4);
+  for (let i = 0; i < 62; i++) {
+    const a = hash(i, 1, 77) * Math.PI * 2, r = 550 + hash(i, 2, 77) * 4800;
+    const cx = Math.cos(a) * r, cz = Math.sin(a) * r, cy = 620 + hash(i, 3, 77) * 460;
+    const parts = 4 + Math.floor(hash(i, 4, 77) * 5);
     for (let p = 0; p < parts; p++) {
-      const s = 50 + hash(i, p + 10, 77) * 70;
-      b.blob(cx + (p - parts / 2) * s * 0.9, cy + hash(i, p + 20, 77) * 25, cz + (hash(i, p + 30, 77) - 0.5) * s, s * 1.3, s * 0.55, s, [1, 1, 1]);
+      const s = 55 + hash(i, p + 10, 77) * 80;
+      const lift = (1 - Math.abs(p - parts / 2) / (parts * 0.6)) * 28;
+      b.blob(
+        cx + (p - parts / 2) * s * 0.78,
+        cy + lift + hash(i, p + 20, 77) * 20,
+        cz + (hash(i, p + 30, 77) - 0.5) * s * 0.9,
+        s * 1.35, s * 0.58, s * 1.05, [0.98, 0.98, 1.0],
+      );
     }
   }
   return b.data;
@@ -207,7 +314,7 @@ export function buildClouds() {
 
 export function buildRing() {
   const b = new MeshBuilder();
-  b.torus(20, 2.2, 28, 6, [1, 1, 1]);
+  b.torus(20, 2.3, 36, 10, [1, 1, 1]);
   return b.data;
 }
 
@@ -219,7 +326,7 @@ export function buildCourse() {
   ];
   const rings = pts.map((p) => ({ pos: [p[0], Math.max(p[1], terrainHeight(p[0], p[2]) + 100), p[2]], normal: [0, 0, -1] }));
   for (let i = 0; i < rings.length; i++) {
-    const a = rings[i].pos, nb = i + 1 < rings.length ? rings[i + 1].pos : [0, RUNWAY.h, RUNWAY.halfL];
+    const nb = i + 1 < rings.length ? rings[i + 1].pos : [0, RUNWAY.h, RUNWAY.halfL];
     const prev = i > 0 ? rings[i - 1].pos : [-600, 320, 2700];
     let d = [nb[0] - prev[0], 0, nb[2] - prev[2]];
     if (i === rings.length - 1) d = [0, 0, -1];
@@ -239,8 +346,9 @@ export function buildMinimap(size) {
     for (let px = 0; px < size; px++) {
       const x = (px / size - 0.5) * WORLD_HALF * 2, z = (py / size - 0.5) * WORLD_HALF * 2;
       const h = terrainHeight(x, z);
-      let col = h < 0 ? [30, 80, 120] : h < 9 ? [220, 205, 150] : h > 420 ? [240, 240, 245] : h > 200 ? [95, 120, 80] : [70, 140, 70];
-      if (h < 0) col = [20 + h * 0.1, 70 + h * 0.15, 115];
+      let col = h < 0 ? [22, 72, 110] : h < 9 ? [220, 202, 148] : h > 420 ? [242, 244, 248] : h > 200 ? [88, 114, 72] : [64, 134, 64];
+      if (h < 0 && h > -16) col = [38, 132, 142];
+      else if (h < 0) col = [18, 62 + Math.max(-45, h) * 0.4, 108];
       const o = (py * size + px) * 4;
       img.data[o] = col[0];
       img.data[o + 1] = col[1];
