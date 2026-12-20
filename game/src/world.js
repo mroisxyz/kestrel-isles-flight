@@ -65,17 +65,17 @@ export function onRunway(x, z) {
 }
 
 function groundColor(h, slope, x, z) {
-  const j = (hash(Math.floor(x / 29), Math.floor(z / 29), 9) - 0.5) * 0.06;
-  if (h < 1.5) return [0.70 + j, 0.64 + j, 0.45];
-  if (h < 8.5) return [0.85 + j, 0.78 + j, 0.55 + j];
-  if (h > 455 && slope > 0.64) return [0.95, 0.97, 1.0];
-  if (h > 495) return [0.93, 0.96, 1.0];
-  if (slope < 0.74 && h > 55) return [0.42 + j, 0.40 + j, 0.38 + j];
-  if (h > 325) return [0.49 + j, 0.47 + j, 0.43];
+  const j = (hash(Math.floor(x / 29), Math.floor(z / 29), 9) - 0.5) * 0.05;
+  if (h < 1.5) return [0.60 + j, 0.54 + j, 0.39];
+  if (h < 8.5) return [0.76 + j, 0.69 + j, 0.49 + j];
+  if (h > 455 && slope > 0.64) return [0.92, 0.94, 0.98];
+  if (h > 495) return [0.90, 0.93, 0.98];
+  if (slope < 0.74 && h > 55) return [0.36 + j, 0.35 + j, 0.33 + j];
+  if (h > 325) return [0.43 + j, 0.41 + j, 0.38];
   const meadow = fbm(x / 460, z / 460, 23);
-  if (meadow > 0.55 && h < 165) return [0.48 + j, 0.60 + j, 0.24];
-  if (h > 170) return [0.20 + j, 0.40 + j, 0.16];
-  return [0.28 + j, 0.52 + j, 0.20];
+  if (meadow > 0.55 && h < 165) return [0.39 + j, 0.46 + j, 0.21];
+  if (h > 170) return [0.16 + j, 0.30 + j, 0.14];
+  return [0.22 + j, 0.38 + j, 0.17];
 }
 
 export function buildTerrain() {
