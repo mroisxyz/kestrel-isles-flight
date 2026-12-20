@@ -14,6 +14,7 @@ export function createProgram(gl, vsSource, fsSource) {
   gl.bindAttribLocation(p, 0, 'aPos');
   gl.bindAttribLocation(p, 1, 'aNrm');
   gl.bindAttribLocation(p, 2, 'aCol');
+  gl.bindAttribLocation(p, 3, 'aUv');
   gl.linkProgram(p);
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   const uniforms = {};
@@ -277,7 +278,7 @@ export class MeshBuilder {
   }
 }
 
-/** A static GPU mesh drawn as plain triangles. */
+/** A static GPU mesh drawn as plain triangles (9 floats/vertex). */
 export class Mesh {
   constructor(gl, data) {
     this.count = data.length / 9;
@@ -290,6 +291,29 @@ export class Mesh {
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 36, i * 12);
     }
+    gl.bindVertexArray(null);
+  }
+  draw(gl) {
+    gl.bindVertexArray(this.vao);
+    gl.drawArrays(gl.TRIANGLES, 0, this.count);
+  }
+}
+
+/** A static GPU mesh with UVs for alpha-tested foliage cards (11 floats/vertex: pos, nrm, col, uv). */
+export class UvMesh {
+  constructor(gl, data) {
+    this.count = data.length / 11;
+    this.vao = gl.createVertexArray();
+    gl.bindVertexArray(this.vao);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data instanceof Float32Array ? data : new Float32Array(data), gl.STATIC_DRAW);
+    for (let i = 0; i < 3; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 44, i * 12);
+    }
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 44, 36);
     gl.bindVertexArray(null);
   }
   draw(gl) {

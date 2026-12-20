@@ -119,29 +119,32 @@ export function buildTerrain() {
   return b.data;
 }
 
+/**
+ * Encode physical water depth into vertex color for Beer-Lambert absorption & organic shoreline surf:
+ *   r = near-shore surf proximity (1.0 right at beach y=0, exponential decay over 11m depth)
+ *   g = shallow-shelf turquoise factor (exponential decay over 38m depth)
+ *   b = ultra-near beach feathering (1.0 for depth < 0.5m, 0.0 past 4m)
+ */
 function waterDepthColor(depth) {
-  // depth >= 0 means metres below sea level; negative means tucked under shoreline
-  if (depth < 0.8) return [0.78, 0.90, 0.88]; // shoreline surf tint
-  const shallow = smooth(0.8, 18, depth);
-  const mid = smooth(18, 55, depth);
-  const r = 0.14 * (1 - shallow) + 0.05 * shallow * (1 - mid) + 0.025 * mid;
-  const g = 0.56 * (1 - shallow) + 0.34 * shallow * (1 - mid) + 0.13 * mid;
-  const bl = 0.58 * (1 - shallow) + 0.44 * shallow * (1 - mid) + 0.28 * mid;
-  return [r, g, bl];
+  const d = Math.max(0, depth);
+  const surf = Math.exp(-d / 10.5);
+  const shelf = Math.exp(-d / 38.0);
+  const edge = 1 - smooth(-0.4, 3.8, depth);
+  return [surf, shelf, edge];
 }
 
 export function buildWater() {
   const b = new MeshBuilder();
   const up = [0, 1, 0];
-  // fine inner grid around the islands with smooth per-vertex depth colors for exact shoreline surf
-  const inner = 4200, nIn = 112, stepIn = (inner * 2) / nIn;
+  // fine 140x140 inner grid around the islands for smooth curved coastlines & Beer-Lambert depth
+  const inner = 4200, nIn = 140, stepIn = (inner * 2) / nIn;
   const C = [];
   for (let i = 0; i <= nIn; i++) {
     C.push([]);
     const x = -inner + i * stepIn;
     for (let k = 0; k <= nIn; k++) {
       const z = -inner + k * stepIn;
-      const d = Math.max(-2, -terrainHeight(x, z));
+      const d = -terrainHeight(x, z);
       C[i].push(waterDepthColor(d));
     }
   }
@@ -152,7 +155,7 @@ export function buildWater() {
       b.triNC([x0, 0, z0], [x1, 0, z1], [x0, 0, z1], up, up, up, C[i][k], C[i + 1][k + 1], C[i][k + 1]);
     }
   // outer ocean apron extending to the horizon
-  const S = 42000, deep = waterDepthColor(80);
+  const S = 42000, deep = waterDepthColor(180);
   const ring = [
     [-S, -S, S, -inner],
     [-S, inner, S, S],
@@ -169,9 +172,15 @@ export function buildWater() {
 /** Forests, villages, sailboats, airfield buildings and runway markings. Returns { solid, foliage, glow }. */
 export function buildProps() {
   const b = new MeshBuilder();
-  const f = new MeshBuilder();
+  const f = []; // interleaved 11 floats/vertex: pos(3), nrm(3), col(3), uv(2) for alpha-tested foliage cards
   const g = new MeshBuilder();
   const R = RUNWAY, y = R.h;
+
+  const pushCard = (p0, p1, p2, p3, n0, n1, n2, n3, col, u0, u1, v0 = 0, v1 = 1) => {
+    const vtx = (p, n, u, v) => f.push(p[0], p[1], p[2], n[0], n[1], n[2], col[0], col[1], col[2], u, v);
+    vtx(p0, n0, u0, v1); vtx(p1, n1, u1, v1); vtx(p2, n2, u1, v0);
+    vtx(p0, n0, u0, v1); vtx(p2, n2, u1, v0); vtx(p3, n3, u0, v0);
+  };
 
   // runway gravel shoulders, dark weathered asphalt, centreline & edge lines
   b.quad([-R.halfW - 7, y + 0.08, -R.halfL - 24], [R.halfW + 7, y + 0.08, -R.halfL - 24], [R.halfW + 7, y + 0.08, R.halfL + 24], [-R.halfW - 7, y + 0.08, R.halfL + 24], [0.48, 0.49, 0.43]);
@@ -272,44 +281,74 @@ export function buildProps() {
     b.quad(P(0, 2.2, 0.8), P(0, 15, 0.8), P(0, 3.6, 6.8), P(0, 2.2, 6.8), [0.94, 0.95, 0.98], P(-1, 7, 3));
   }
 
-  // grounded multi-tiered conifer pines and clustered broadleaf trees (dedicated backlit foliage mesh)
-  const trunkCol = [0.24, 0.16, 0.10];
-  for (let gx = -2600; gx < 2600; gx += 32)
-    for (let gz = -2600; gz < 2600; gz += 32) {
-      const x = gx + (hash(gx, gz, 11) - 0.5) * 26, z = gz + (hash(gx, gz, 12) - 0.5) * 26;
-      if (fbm(x / 380, z / 380, 31) < 0.52) continue;
+  // organic alpha-tested broadleaf & conifer trees (crossed textured foliage cards + grounded trunks)
+  const trunkCol = [0.22, 0.15, 0.10];
+  for (let gx = -2600; gx < 2600; gx += 30)
+    for (let gz = -2600; gz < 2600; gz += 30) {
+      const x = gx + (hash(gx, gz, 11) - 0.5) * 24, z = gz + (hash(gx, gz, 12) - 0.5) * 24;
+      if (fbm(x / 380, z / 380, 31) < 0.50) continue;
       const h = terrainHeight(x, z);
-      if (h < 13 || h > 340) continue;
+      if (h < 12.5 || h > 345) continue;
       if (Math.abs(x) < 280 && Math.abs(z) < 900) continue;
-      // check slope so trees never overhang sheer cliffs
       const hDx = Math.abs(terrainHeight(x + 8, z) - terrainHeight(x - 8, z)) / 16;
       const hDz = Math.abs(terrainHeight(x, z + 8) - terrainHeight(x, z - 8)) / 16;
-      if (Math.hypot(hDx, hDz) > 0.62) continue;
-      const s = 0.72 + hash(gx, gz, 13) * 0.82;
-      const rot = hash(gx, gz, 15) * 6.28;
-      const pine = h > 115;
-      // embed trunk deeply into slope (-3.0m) so zero trees ever float
-      b.cyl(x, h + 1.8 * s, z, 0.9 * s, 0.45 * s, 9.5 * s, 6, trunkCol, 'y', false, true);
+      if (Math.hypot(hDx, hDz) > 0.65) continue;
+      const s = 0.78 + hash(gx, gz, 13) * 0.88;
+      const rot = hash(gx, gz, 15) * 6.283;
+      const pine = h > 110;
+      const hue = (hash(gx, gz, 14) - 0.5) * 0.10;
+      const warm = (hash(gx, gz, 16) - 0.5) * 0.08;
+      // trunk rooted -2.8m into terrain slope so zero trees ever float
+      b.cyl(x, h + 1.4 * s, z, 0.72 * s, 0.34 * s, 8.6 * s, 6, trunkCol, 'y', false, true);
+
       if (pine) {
-        const hue = (hash(gx, gz, 14) - 0.5) * 0.06;
-        const c1 = [0.09 + hue * 0.4, 0.24 + hue, 0.12];
-        const c2 = [0.11 + hue * 0.4, 0.29 + hue, 0.14];
-        const c3 = [0.14 + hue * 0.4, 0.34 + hue, 0.15];
-        f.cone(x, h + 1.2 * s, z, 5.4 * s, 10.5 * s, c1, 7, rot);
-        f.cone(x, h + 6.2 * s, z, 4.3 * s, 9.8 * s, c2, 7, rot + 0.45);
-        f.cone(x, h + 11.0 * s, z, 3.0 * s, 8.8 * s, c3, 7, rot + 0.9);
+        // Right half of foliage atlas (u: 0.52..0.98): feathery layered conifer pine
+        const col = [0.64 + warm, 0.72 + hue, 0.62 - warm * 0.3];
+        const hw = 7.4 * s, ht = 21.5 * s, y0 = h - 0.8 * s, y1 = y0 + ht;
+        for (let k = 0; k < 3; k++) {
+          const a = rot + (k * Math.PI) / 3;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const nL = [-ca * 0.7, 0.55, -sa * 0.7];
+          const nR = [ca * 0.7, 0.55, sa * 0.7];
+          const nTop = [0, 0.96, 0];
+          pushCard(
+            [x - ca * hw, y0, z - sa * hw],
+            [x + ca * hw, y0, z + sa * hw],
+            [x + ca * hw, y1, z + sa * hw],
+            [x - ca * hw, y1, z - sa * hw],
+            nL, nR, nTop, nTop, col, 0.51, 0.99, 0.02, 0.99,
+          );
+        }
       } else {
-        const hue = (hash(gx, gz, 14) - 0.5) * 0.08;
-        const cMain = [0.16 + hue * 0.6, 0.34 + hue, 0.12];
-        const cSun = [0.22 + hue * 0.7, 0.41 + hue, 0.14];
-        const cLow = [0.12 + hue * 0.5, 0.27 + hue, 0.10];
+        // Left half of foliage atlas (u: 0.01..0.49): organic clustered broadleaf oak/olive canopy
+        const col = [0.62 + warm, 0.70 + hue, 0.52 - warm * 0.35];
+        const hw = 7.8 * s, ht = 15.2 * s, y0 = h + 1.2 * s, y1 = y0 + ht;
+        // 3 intersecting vertical leafy cards with outward dome normals for 3D spherical lighting
+        for (let k = 0; k < 3; k++) {
+          const a = rot + (k * Math.PI) / 3;
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const nBL = [-ca * 0.78, 0.18, -sa * 0.78];
+          const nBR = [ca * 0.78, 0.18, sa * 0.78];
+          const nTL = [-ca * 0.42, 0.88, -sa * 0.42];
+          const nTR = [ca * 0.42, 0.88, sa * 0.42];
+          pushCard(
+            [x - ca * hw, y0, z - sa * hw],
+            [x + ca * hw, y0, z + sa * hw],
+            [x + ca * hw, y1, z + sa * hw],
+            [x - ca * hw, y1, z - sa * hw],
+            nBL, nBR, nTR, nTL, col, 0.01, 0.49, 0.02, 0.98,
+          );
+        }
+        // top horizontal canopy umbrella card so trees also look full & organic from straight above (2-turn.jpg!)
+        const cy = y0 + ht * 0.58;
+        const cr = hw * 0.82;
         const ca = Math.cos(rot), sa = Math.sin(rot);
-        f.blob(x, h + 6.6 * s, z, 5.4 * s, 4.6 * s, 5.4 * s, cMain);
-        f.blob(x + ca * 2.6 * s, h + 5.4 * s, z + sa * 2.6 * s, 4.2 * s, 3.4 * s, 4.2 * s, cLow);
-        f.blob(x - sa * 2.2 * s, h + 8.0 * s, z + ca * 2.2 * s, 3.8 * s, 3.2 * s, 3.8 * s, cSun);
+        const pt = (lx, lz) => [x + lx * ca - lz * sa, cy, z + lx * sa + lz * ca];
+        const nU = [0, 0.98, 0];
+        pushCard(pt(-cr, -cr), pt(cr, -cr), pt(cr, cr), pt(-cr, cr), nU, nU, nU, nU, col, 0.03, 0.47, 0.06, 0.78);
       }
     }
-  return { solid: b.data, foliage: f.data, glow: g.data };
+  return { solid: b.data, foliage: f, glow: g.data };
 }
 
 export function buildClouds() {

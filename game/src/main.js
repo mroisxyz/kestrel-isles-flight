@@ -1,41 +1,55 @@
-// Kestrel Isles: Ring Rally — v4 AAA WebGL2 Renderer (2048x2048 PCF shadows, Perlin-Worley volumetric clouds,
-// triplanar granite/alpine terrain, 8-wave SSS ocean, Cook-Torrance GGX PBR aircraft, HDR bloom + volumetric god-rays).
-import { createProgram, mat4, Mesh, v3 } from './gl.js';
+// Kestrel Isles: Ring Rally — v5 Plan A Photorealism:
+// 2048x2048 alpha-tested PCF shadows, 512x512 planar ocean reflections, procedural alpha-cutout foliage atlas,
+// Perlin-Worley volumetric cumulus clouds, height-based valley mist, Beer-Lambert ocean & Cook-Torrance GGX PBR.
+import { createProgram, mat4, Mesh, UvMesh, v3 } from './gl.js';
 import { buildCourse, buildMinimap, buildProps, buildRing, buildTerrain, buildWater, RUNWAY, terrainHeight } from './world.js';
 import { buildContrailMesh, buildNavLights, buildPlaneMesh, buildPropDiscMesh, buildPropMesh, Plane } from './plane.js';
 import { drawHUD } from './hud.js';
 import { SoundBoard } from './audio.js';
 
 const SHADOW_VS = `#version 300 es
-in vec3 aPos; in vec3 aNrm; in vec3 aCol;
+in vec3 aPos; in vec3 aNrm; in vec3 aCol; in vec2 aUv;
 uniform mat4 uLightVP; uniform mat4 uModel;
-void main() { gl_Position = uLightVP * uModel * vec4(aPos, 1.0); }`;
+out vec2 vUv;
+void main() {
+  vUv = aUv;
+  gl_Position = uLightVP * uModel * vec4(aPos, 1.0);
+}`;
 const SHADOW_FS = `#version 300 es
 precision highp float;
-void main() {}`;
+in vec2 vUv;
+uniform float uAlphaTest;
+uniform sampler2D uFoliageTex;
+void main() {
+  if (uAlphaTest > 0.5 && texture(uFoliageTex, vUv).a < 0.42) discard;
+}`;
 
 const LIT_VS = `#version 300 es
-in vec3 aPos; in vec3 aNrm; in vec3 aCol;
+in vec3 aPos; in vec3 aNrm; in vec3 aCol; in vec2 aUv;
 uniform mat4 uVP; uniform mat4 uModel; uniform mat4 uLightVP;
-out vec3 vNrm; out vec3 vCol; out vec3 vWorld; out vec3 vLocal; out vec4 vLightPos;
+out vec3 vNrm; out vec3 vCol; out vec3 vWorld; out vec3 vLocal; out vec4 vLightPos; out vec2 vUv;
 void main() {
   vec4 w = uModel * vec4(aPos, 1.0);
   vWorld = w.xyz;
   vLocal = aPos;
   vNrm = mat3(uModel) * aNrm;
   vCol = aCol;
-  // normal-offset world position eliminates shadow acne on steep slopes
+  vUv = aUv;
   vLightPos = uLightVP * vec4(w.xyz + normalize(vNrm) * 2.4, 1.0);
   gl_Position = uVP * w;
 }`;
 
 const LIT_FS = `#version 300 es
 precision highp float;
-in vec3 vNrm; in vec3 vCol; in vec3 vWorld; in vec3 vLocal; in vec4 vLightPos;
+in vec3 vNrm; in vec3 vCol; in vec3 vWorld; in vec3 vLocal; in vec4 vLightPos; in vec2 vUv;
 uniform vec3 uSun; uniform vec3 uEye; uniform vec3 uFog; uniform vec3 uTint;
 uniform float uFogDen; uniform float uSpec; uniform float uEmit; uniform float uTime;
 uniform float uMat; uniform float uHdrScale; uniform float uAlpha;
+uniform float uClipY; uniform vec2 uRes;
+uniform vec3 uPlanePos; uniform float uPlaneGrounded;
 uniform sampler2D uShadowMap;
+uniform sampler2D uReflMap;
+uniform sampler2D uFoliageTex;
 out vec4 outColor;
 
 const float PI = 3.14159265;
@@ -97,7 +111,6 @@ float sampleShadow(vec4 lightPos, vec3 n) {
     vis += (p.z - bias <= d) ? 1.0 : 0.0;
   }
   vis /= 9.0;
-  // smooth fade out near shadow frustum edges
   float edge = min(min(p.x, 1.0 - p.x), min(p.y, 1.0 - p.y));
   return mix(1.0, vis, smoothstep(0.01, 0.09, edge));
 }
@@ -114,7 +127,7 @@ float cloudShadow(vec2 worldXZ) {
 vec3 sunColor() { return vec3(1.26, 0.98, 0.72); }
 vec3 skyFillColor() { return vec3(0.28, 0.48, 0.86); }
 
-// Fast sky + cloud reflection lookup for water and aircraft clearcoat
+// Fast sky + cloud reflection lookup for aircraft clearcoat & ocean fallback
 vec3 skyAt(vec3 dir) {
   float up = max(dir.y, 0.0);
   float s = max(dot(dir, uSun), 0.0);
@@ -150,6 +163,9 @@ vec3 F_Schlick(float cosT, vec3 F0) {
 }
 
 void main() {
+  // Planar reflection clip plane: discard submerged geometry when rendering the mirror pass
+  if (uClipY > 0.5 && vWorld.y < -1.2) discard;
+
   vec3 n = normalize(vNrm);
   vec3 v = normalize(uEye - vWorld);
   float dist = length(uEye - vWorld);
@@ -157,19 +173,36 @@ void main() {
   vec3 col = base;
   float outAlpha = uAlpha;
   int mat = int(uMat + 0.5);
+
+  // Alpha-tested organic tree foliage discard happens early
+  vec4 fTex = vec4(1.0);
+  if (mat == 6) {
+    fTex = texture(uFoliageTex, vUv);
+    if (fTex.a < 0.42) discard;
+  }
+
   float cShadow = cloudShadow(vWorld.xz);
-  float pcfShadow = (mat == 5 || mat == 7) ? 1.0 : sampleShadow(vLightPos, n);
+  float pcfShadow = (mat == 5 || mat == 7 || uClipY > 0.5) ? 1.0 : sampleShadow(vLightPos, n);
   float sunVis = min(cShadow, pcfShadow);
 
+  // Grounded contact ambient occlusion directly beneath the parked Kestrel K-2 on Runway 36
+  float planeAO = 1.0;
+  if (uPlaneGrounded > 0.5 && (mat == 4 || mat == 0)) {
+    vec2 dp = vWorld.xz - uPlanePos.xz;
+    float dFus = length(dp * vec2(0.42, 0.24));
+    float dWing = length((dp - vec2(0.0, -0.9)) * vec2(0.18, 0.85));
+    float occ = exp(-dFus * dFus * 1.45) * 0.62 + exp(-dWing * dWing * 1.8) * 0.24;
+    planeAO = clamp(1.0 - occ * smoothstep(3.5, 0.4, abs(vWorld.y - (uPlanePos.y - 1.72))), 0.34, 1.0);
+  }
+
   if (mat == 0) {
-    // Terrain: triplanar ridged granite cliffs, 3-scale photographic biome turf, alpine snow & wet sand
+    // Terrain: triplanar ridged granite cliffs, 3-scale photographic biome turf, alpine snow & soft wet shore
     vec2 wp = vWorld.xz * 0.0020;
     vec2 warp = vec2(fbm2(wp + vec2(1.7, 9.2)), fbm2(wp + vec2(8.3, 2.8)));
     float fMacro = fbm2(wp + warp * 0.38);
     float fMid = fbm2(vWorld.xz * 0.024);
     float fTurf = noise2(vWorld.xz * 0.28);
 
-    // triplanar ridged granite for steep rock cliffs (zero stretching!)
     vec3 wTri = pow(abs(n), vec3(4.0));
     wTri /= max(wTri.x + wTri.y + wTri.z, 1e-4);
     float rXZ = ridgedFbm(vWorld.xz * 0.022);
@@ -177,7 +210,6 @@ void main() {
     float rZY = ridgedFbm(vWorld.zy * 0.026);
     float crag = rXZ * wTri.y + rXY * wTri.z + rZY * wTri.x;
 
-    // multi-scale micro-bump normal perturbation
     float eps = 0.20;
     float hC = fbm2(vWorld.xz * 0.075) + crag * 0.35;
     float dx = (fbm2(vWorld.xz * 0.075 + vec2(eps, 0.0)) + ridgedFbm((vWorld.xz + vec2(eps, 0.0)) * 0.022) * 0.35) - hC;
@@ -189,41 +221,44 @@ void main() {
     float rockMask = smoothstep(0.85, 0.58, slope);
     vec3 granite = mix(vec3(0.09, 0.09, 0.095), vec3(0.24, 0.22, 0.20), crag) * (0.85 + 0.30 * fMid);
     vec3 bioCol = base * (0.74 + 0.44 * fMacro + 0.18 * (fMid - 0.5) + 0.10 * (fTurf - 0.5));
-    // warm golden heather & sunlit meadow patches
     float heather = smoothstep(0.46, 0.78, fMacro) * smoothstep(160.0, 18.0, vWorld.y) * (1.0 - rockMask);
     bioCol = mix(bioCol, bioCol * vec3(1.22, 1.02, 0.70), heather * 0.38);
     base = mix(bioCol, granite, rockMask * smoothstep(14.0, 62.0, vWorld.y));
 
-    // ridged alpine snowdrifts tucked into peaks & crevices
     float snowLine = vWorld.y + fMacro * 62.0 + crag * 28.0;
     float snowMask = smoothstep(405.0, 485.0, snowLine) * smoothstep(0.50, 0.76, slope);
     vec3 snowCol = mix(vec3(0.76, 0.84, 0.96), vec3(0.95, 0.96, 0.99), smoothstep(0.2, 0.8, crag));
     base = mix(base, snowCol, snowMask);
 
-    // shoreline wet sand & subtle pebble/ripple sheen
-    float wet = smoothstep(4.0, 0.25, vWorld.y);
-    base = mix(base, base * 0.38, wet);
+    // smooth coastal wet-sand transition & damp pebble sheen near waterline
+    float wet = smoothstep(4.6, 0.15, vWorld.y);
+    float dampFoam = smoothstep(1.1, -0.1, vWorld.y + (fMid - 0.5) * 0.9) * 0.35;
+    base = mix(base, base * 0.36, wet);
+    base = mix(base, vec3(0.76, 0.82, 0.84), dampFoam);
 
     float diff = max(dot(n, uSun), 0.0) * sunVis;
     float sky = 0.5 + 0.5 * n.y;
-    float ao = mix(0.58, 1.0, smoothstep(0.0, 52.0, vWorld.y + 8.0) * (0.62 + 0.38 * fMacro));
+    float ao = mix(0.58, 1.0, smoothstep(0.0, 52.0, vWorld.y + 8.0) * (0.62 + 0.38 * fMacro)) * planeAO;
     vec3 h = normalize(uSun + v);
     float snowGlint = snowMask * 0.65 * pow(max(dot(n, h), 0.0), 84.0) * (0.35 + 1.35 * fTurf);
-    float wetSpec = wet * 0.72 * pow(max(dot(n, h), 0.0), 92.0);
+    float wetSpec = wet * 0.76 * pow(max(dot(n, h), 0.0), 92.0);
     col = base * (0.06 * ao + 1.52 * diff * sunColor() + 0.38 * sky * skyFillColor() * ao)
         + sunColor() * (snowGlint + wetSpec) * sunVis;
   } else if (mat == 1) {
-    // Ocean: 8-wave JONSWAP-style directional waves, cloud+sky Fresnel reflection, SSS & exact shoreline surf
+    // Ocean: Planar Reflection of mountains/islands/clouds + Beer-Lambert depth absorption + organic surf
     vec2 p = vWorld.xz;
     float t = uTime;
+    float surfProx = clamp(vCol.r, 0.0, 1.0);
+    float shelf = clamp(vCol.g, 0.0, 1.0);
+    float shoreEdge = clamp(vCol.b, 0.0, 1.0);
+
     vec2 grad = vec2(0.0);
     float swell = 0.0;
-    // 8 directional wave trains with realistic dispersion
     vec2 dirs[8] = vec2[8](
       vec2(0.031, 0.018), vec2(-0.026, 0.044), vec2(0.058, -0.042), vec2(-0.088, -0.064),
       vec2(0.132, 0.094), vec2(-0.175, 0.128), vec2(0.245, -0.190), vec2(-0.320, -0.260)
     );
-    float amps[8] = float[8](0.040, 0.034, 0.028, 0.022, 0.016, 0.013, 0.010, 0.008);
+    float amps[8] = float[8](0.038, 0.032, 0.026, 0.021, 0.015, 0.012, 0.009, 0.007);
     float spds[8] = float[8](0.95, -1.20, 1.65, -2.05, 2.55, -3.10, 3.80, -4.40);
     for (int i = 0; i < 8; i++) {
       float ph = dot(p, dirs[i]) + t * spds[i];
@@ -231,49 +266,62 @@ void main() {
       grad += normalize(dirs[i]) * (c * amps[i]);
       if (i < 3) swell += sin(ph) * amps[i] * 8.0;
     }
-    // subtle capillary micro-ripple detail (no blotchy noise)
     float capX = noise2(p * 0.42 + vec2(t * 0.6, 0.0)) - 0.5;
     float capZ = noise2(p * 0.42 + vec2(0.0, -t * 0.55)) - 0.5;
-    grad += vec2(capX, capZ) * 0.032;
+    grad += vec2(capX, capZ) * 0.030;
 
     float waveFade = clamp(1.0 - dist / 12000.0, 0.14, 1.0);
-    n = normalize(vec3(grad.x * waveFade, 1.0, grad.y * waveFade));
+    // slightly calmer wave slope right at sheltered shallow coves for cleaner island reflections
+    float calm = mix(1.0, 0.58, shoreEdge);
+    n = normalize(vec3(grad.x * waveFade * calm, 1.0, grad.y * waveFade * calm));
+
+    // Beer-Lambert depth absorption: deep Atlantic navy -> mid-shelf emerald-teal -> sunlit coastal turquoise
+    vec3 deepSea = vec3(0.007, 0.034, 0.086);
+    vec3 midShelf = vec3(0.016, 0.135, 0.165);
+    vec3 shallowTurq = vec3(0.085, 0.34, 0.32);
+    vec3 waterAlbedo = mix(deepSea, midShelf, smoothstep(0.05, 0.72, shelf));
+    waterAlbedo = mix(waterAlbedo, shallowTurq, smoothstep(0.25, 0.92, surfProx));
+
+    // Real Planar Reflection sampling (mountains, islands, lighthouse, trees & volumetric clouds!)
+    vec2 screenUv = gl_FragCoord.xy / max(uRes, vec2(1.0));
+    vec2 distAmt = vec2(0.065, 0.042) * mix(1.0, 0.35, shoreEdge);
+    vec2 reflUv = clamp(screenUv + n.xz * distAmt, vec2(0.005), vec2(0.995));
+    vec3 planarRefl = texture(uReflMap, reflUv).rgb * 2.0;
 
     float ndv = max(dot(n, v), 0.001);
-    float fres = 0.025 + 0.975 * pow(1.0 - ndv, 4.8);
-    vec3 rDir = reflect(-v, n);
-    rDir.y = max(rDir.y, 0.018);
-    vec3 refl = skyAt(normalize(rDir));
+    float fres = 0.035 + 0.965 * pow(1.0 - ndv, 4.3);
 
-    // narrow concentric shoreline surf waves hugging only the immediate beach edge (no wide bay rings)
-    float shoreMask = smoothstep(0.48, 0.78, vCol.r);
-    float surfWave = sin(shoreMask * 16.0 - t * 2.4 + fbm2(p * 0.05) * 4.5) * 0.5 + 0.5;
-    float surf = smoothstep(0.35, 0.82, shoreMask * (0.85 + 0.55 * surfWave));
-
-    // emerald-turquoise subsurface scattering through sunlit wave crests (smooth, natural dispersion)
+    // Emerald-turquoise subsurface scattering through sunlit wave crests
     float sss = pow(clamp(dot(v, -uSun + n * 0.55), 0.0, 1.0), 3.2) * (0.55 + 0.35 * clamp(swell, -0.5, 0.8)) * sunVis;
-    vec3 sssCol = vec3(0.03, 0.36, 0.34) * sss * 0.62;
+    vec3 sssCol = vec3(0.03, 0.36, 0.34) * sss * 0.58;
 
     float waterDiff = max(dot(n, uSun), 0.0) * sunVis;
-    vec3 deepBody = base * (0.24 + 0.96 * waterDiff * sunColor() + 0.28 * skyFillColor()) + sssCol;
-    col = mix(deepBody, refl * mix(0.62, 1.0, cShadow), fres * 0.86);
+    vec3 deepBody = waterAlbedo * (0.30 + 1.05 * waterDiff * sunColor() + 0.32 * skyFillColor()) + sssCol;
+    col = mix(deepBody, planarRefl * mix(0.68, 1.0, cShadow), clamp(fres * 0.88, 0.06, 0.92));
 
-    // crisp dual-lobe GGX sun-glitter path across the sea
+    // Crisp dual-lobe GGX sun-glitter path across the waves
     vec3 h = normalize(uSun + v);
     float ndh = max(dot(n, h), 0.0);
-    float specSparkle = D_GGX(ndh, 0.026) * 0.09;
+    float specSparkle = D_GGX(ndh, 0.026) * 0.095;
     float specSheen = D_GGX(ndh, 0.15) * 0.085;
     col += sunColor() * (specSparkle + specSheen) * sunVis;
 
-    // clean foamy coastal surf (zero blotchy foreground spots!)
-    col = mix(col, vec3(0.92, 0.95, 0.98) * (0.45 + 0.78 * waterDiff), surf * 0.82);
+    // Organic domain-warped breaking coastal surf ribbons hugging the beach edge (zero grid zig-zag!)
+    float fShore = fbm2(p * 0.038 + vec2(t * 0.06, -t * 0.04));
+    float fFine = noise2(p * 0.24 - vec2(t * 0.18, t * 0.12));
+    float warpedProx = surfProx + (fShore - 0.5) * 0.24;
+    float waveBand1 = smoothstep(0.66, 0.84, warpedProx) * smoothstep(0.96, 0.82, warpedProx)
+                    * (0.55 + 0.45 * sin(warpedProx * 28.0 - t * 2.2 + fShore * 5.0));
+    float beachWash = smoothstep(0.76, 0.96, warpedProx + (fFine - 0.5) * 0.12);
+    float foam = clamp((waveBand1 * 0.65 + beachWash * 0.92) * (0.68 + 0.45 * fFine), 0.0, 1.0);
+    vec3 foamCol = vec3(0.92, 0.95, 0.98) * (0.48 + 0.78 * waterDiff);
+    col = mix(col, foamCol, foam * 0.86);
   } else if (mat == 2) {
     // Aircraft: model-space Cook-Torrance GGX PBR (clearcoat paint, chrome, tinted glass, locked panel seams)
     float isGlass = smoothstep(0.16, 0.32, vCol.b - vCol.r) * smoothstep(0.42, 0.18, vCol.g);
     float isMetal = smoothstep(0.55, 0.80, vCol.b) * smoothstep(0.12, 0.02, abs(vCol.r - vCol.g));
     float rough = mix(mix(0.22, 0.10, isMetal), 0.05, isGlass);
     float metal = mix(mix(0.12, 0.90, isMetal), 0.04, isGlass);
-    // model-local aviation skin panel lines (locked to aircraft coordinates!)
     float panelX = smoothstep(0.025, 0.055, abs(fract(vLocal.x * 0.85) - 0.5));
     float panelZ = smoothstep(0.020, 0.050, abs(fract(vLocal.z * 0.65) - 0.5));
     float seam = mix(0.91, 1.0, panelX * panelZ);
@@ -305,17 +353,19 @@ void main() {
     vec3 hemi = mix(vec3(0.12, 0.18, 0.14), skyFillColor(), 0.5 + 0.5 * n.y);
     col = direct + kD * base * hemi * 0.90 + envRefl * (0.72 + uSpec * 0.55);
   } else if (mat == 6) {
-    // Dedicated tree foliage: per-pixel leaf cluster breakup + warm backlit leaf translucency
-    float leafN = fbm2(vWorld.xz * 0.42 + vec2(vWorld.y * 0.25, -vWorld.y * 0.18));
-    vec3 leafNormal = normalize(n + vec3(leafN - 0.5, (leafN - 0.5) * 0.5, noise2(vWorld.xz * 0.7) - 0.5) * 0.85);
-    base *= (0.72 + 0.56 * leafN);
-    float diff = max(dot(leafNormal, uSun), 0.0) * sunVis;
-    float backLit = pow(clamp(dot(-v, uSun), 0.0, 1.0), 3.0) * sunVis * 0.55;
-    float sky = 0.5 + 0.5 * leafNormal.y;
-    col = base * (0.08 + 1.42 * diff * sunColor() + 0.36 * sky * skyFillColor())
-        + base * vec3(1.35, 1.15, 0.45) * backLit;
+    // Organic alpha-tested foliage cards: textured leafy albedo + canopy self-AO + warm backlit leaf translucency
+    vec3 leafAlbedo = pow(max(fTex.rgb, 0.0), vec3(2.2)) * base;
+    // preserve upward dome normal on both sides of crossed foliage cards (never invert Y downward!)
+    float sgn = gl_FrontFacing ? 1.0 : -1.0;
+    vec3 fn = normalize(vec3(n.x * sgn, abs(n.y) + 0.35, n.z * sgn));
+    float wrapDiff = max(0.0, (dot(fn, uSun) + 0.42) / 1.42) * mix(0.45, 1.0, sunVis);
+    float backLit = pow(clamp(dot(-v, uSun), 0.0, 1.0), 2.6) * sunVis * 0.48;
+    float crownAO = mix(0.62, 1.06, smoothstep(0.05, 0.92, 1.0 - vUv.y));
+    float sky = 0.5 + 0.5 * fn.y;
+    col = leafAlbedo * (0.10 * crownAO + 1.46 * wrapDiff * sunColor() * crownAO + 0.44 * sky * skyFillColor() * crownAO)
+        + leafAlbedo * vec3(1.40, 1.18, 0.42) * backLit;
   } else if (mat == 5) {
-    // Emissive rings, beacons & PAPI lights (drives HDR bloom!)
+    // Emissive rings, beacons & PAPI lights
     float isDarkFrame = smoothstep(0.55, 0.35, max(vCol.r, max(vCol.g, vCol.b)));
     float diff = max(dot(n, uSun), 0.0) * pcfShadow;
     vec3 h = normalize(uSun + v);
@@ -324,7 +374,7 @@ void main() {
     vec3 metalCol = base * (0.14 + 1.3 * diff * sunColor() + 0.35 * skyFillColor()) + sunColor() * spec * 1.2;
     col = mix(emitCol, metalCol, isDarkFrame);
   } else if (mat == 7) {
-    // Translucent effects: motion-blurred prop disc & wingtip vortex contrails
+    // Translucent prop blur disc & gossamer wingtip vortex contrails
     float radial = length(vLocal.xy);
     float isTrail = step(2.0, abs(vLocal.x));
     if (isTrail > 0.5) {
@@ -345,20 +395,30 @@ void main() {
     float diff = max(dot(n, uSun), 0.0) * sunVis;
     float sky = 0.5 + 0.5 * n.y;
     vec3 h = normalize(uSun + v);
-    // subtle grazing sheen on dark asphalt runway & tower glass
     float isRunway = smoothstep(0.26, 0.14, vCol.r) * smoothstep(0.8, 0.98, n.y);
     float ndv = max(dot(n, v), 0.0);
     float sheen = isRunway * pow(1.0 - ndv, 3.0) * 0.35 * pow(max(dot(n, h), 0.0), 24.0);
-    float spec = (pow(max(dot(n, h), 0.0), 48.0) * uSpec * 0.85 + sheen) * sunVis;
-    col = base * (0.09 + 1.46 * diff * sunColor() + 0.38 * sky * skyFillColor()) + sunColor() * spec;
+    float spec = (pow(max(dot(n, h), 0.0), 48.0) * uSpec * 0.85 + sheen) * sunVis * planeAO;
+    col = base * (0.09 * planeAO + 1.46 * diff * sunColor() * planeAO + 0.38 * sky * skyFillColor() * planeAO) + sunColor() * spec;
   }
 
-  // Height-attenuated aerial perspective with warm golden-hour Mie in-scattering
+  // Height-based valley mist (soft backlit atmospheric haze settling in coastal bays & mountain valleys)
+  float mie = pow(max(dot(-v, uSun), 0.0), 4.0);
+  if (mat != 2 && mat != 7) {
+    float valleyH = exp(-max(0.0, vWorld.y - 10.0) * 0.0085);
+    float mistDist = smoothstep(380.0, 2900.0, dist);
+    float mistNoise = 0.62 + 0.38 * fbm2(vWorld.xz * 0.00058 + vec2(uTime * 0.0009, 0.0));
+    float mistAmt = clamp(valleyH * mistDist * mistNoise * 0.40, 0.0, 0.46);
+    vec3 mistCol = mix(vec3(0.56, 0.68, 0.84), vec3(1.16, 0.84, 0.54), mie * 0.65 + 0.16);
+    col = mix(col, mistCol, mistAmt);
+  }
+
+  // Height-attenuated aerial perspective matched identically to SKY_FS horizon for zero horizon seam!
   float hFactor = exp(-max(0.0, vWorld.y) * 0.00050);
   float d = dist * uFogDen * (0.56 + 0.62 * hFactor);
   float f = 1.0 - exp(-d * d);
-  float mie = pow(max(dot(-v, uSun), 0.0), 4.5);
-  vec3 fogCol = mix(pow(uFog, vec3(2.2)), vec3(1.18, 0.80, 0.48), mie * 0.58);
+  float sFog = max(dot(-v, uSun), 0.0);
+  vec3 fogCol = mix(pow(uFog, vec3(2.2)), vec3(1.22, 0.78, 0.46), pow(sFog, 2.6) * 0.68 + 0.14);
   col = mix(col, fogCol, clamp(f, 0.0, 1.0));
 
   outColor = vec4(col * uHdrScale, outAlpha);
@@ -400,7 +460,6 @@ float fbm2(vec2 p) {
   for (int i = 0; i < 5; i++) { s += a * noise2(p); p = rot * p * 2.04; a *= 0.5; }
   return s;
 }
-// Cellular Worley noise for sculpted billowing cumulus cloud lobes
 float worley2(vec2 p) {
   vec2 n = floor(p), f = fract(p);
   float md = 8.0;
@@ -422,16 +481,14 @@ float hgPhase(float cosT, float g) {
 // Nubis-inspired Perlin-Worley cumulus cloud density (y = 820..1460 m)
 float cloudDensity(vec3 p) {
   float h = clamp((p.y - 820.0) / 640.0, 0.0, 1.0);
-  // flat cumulus base, domed cauliflower top
-  float profile = smoothstep(0.0, 0.14, h) * smoothstep(1.0, 0.34, h);
+  float profile = smoothstep(0.0, 0.14, h) * smoothstep(1.0, 0.32, h);
   if (profile < 0.001) return 0.0;
   vec2 uv = p.xz * 0.00032 + vec2(uTime * 0.0018, uTime * 0.0007);
   float weather = fbm2(uv);
-  // billowy Worley domes + finer turbulent edge erosion
-  float billow = 1.0 - worley2(uv * 2.4 + vec2(h * 0.45, -h * 0.32));
-  float erode = 1.0 - worley2(uv * 5.6 - vec2(h * 1.1, h * 0.85));
-  float shape = weather * 0.72 + billow * 0.34 - (1.0 - erode) * 0.22 * (0.4 + 0.6 * h);
-  float cov = smoothstep(0.50, 0.78, shape);
+  float billow = 1.0 - worley2(uv * 2.5 + vec2(h * 0.45, -h * 0.32));
+  float erode = 1.0 - worley2(uv * 5.8 - vec2(h * 1.1, h * 0.85));
+  float shape = weather * 0.70 + billow * 0.36 - (1.0 - erode) * 0.24 * (0.4 + 0.6 * h);
+  float cov = smoothstep(0.50, 0.76, shape);
   return cov * profile;
 }
 
@@ -444,7 +501,7 @@ void main() {
   // Rayleigh sky gradient + rich late-afternoon golden-hour horizon scattering
   vec3 fogLin = pow(uFog, vec3(2.2));
   vec3 horizon = mix(fogLin, vec3(1.22, 0.78, 0.46), pow(s, 2.6) * 0.68 + 0.14);
-  vec3 zenith = vec3(0.06, 0.21, 0.64);
+  vec3 zenith = vec3(0.055, 0.205, 0.64);
   vec3 col = mix(horizon, zenith, pow(up, 0.44));
 
   // Mie halo + crisp HDR solar disc
@@ -461,18 +518,19 @@ void main() {
     col = mix(col, cirrusCol, cirrus * 0.32);
   }
 
-  // 24-step raymarched Perlin-Worley cumulus clouds with 3-step Beer-Powder lighting
-  if (dir.y > 0.022) {
+  // 24-step raymarched Perlin-Worley cumulus clouds with smooth horizon elevation melt (zero hard line!)
+  float elevFade = smoothstep(0.012, 0.13, dir.y);
+  if (elevFade > 0.001) {
     float tMin = max(0.0, (820.0 - uEye.y) / dir.y);
     float tMax = (1460.0 - uEye.y) / dir.y;
-    if (tMax > tMin && tMin < 20000.0) {
+    if (tMax > tMin && tMin < 22000.0) {
       tMax = min(tMax, tMin + 4800.0);
       float dt = (tMax - tMin) / 24.0;
       float jitter = hash2(gl_FragCoord.xy) * dt;
       float phase = mix(hgPhase(s, 0.72), hgPhase(s, -0.25), 0.25);
-      vec3 sunCol = vec3(1.42, 1.06, 0.72);
-      vec3 ambTop = vec3(0.74, 0.82, 0.96);
-      vec3 ambBot = vec3(0.22, 0.30, 0.48);
+      vec3 sunCol = vec3(1.44, 1.06, 0.72);
+      vec3 ambTop = vec3(0.76, 0.84, 0.98);
+      vec3 ambBot = vec3(0.20, 0.29, 0.48);
 
       float T = 1.0;
       vec3 sum = vec3(0.0);
@@ -482,27 +540,26 @@ void main() {
         float dens = cloudDensity(pos);
         if (dens > 0.004) {
           float hNorm = clamp((pos.y - 820.0) / 640.0, 0.0, 1.0);
-          // 3-step optical depth march toward sun for realistic self-shadowed cloud bellies
           float dSun = cloudDensity(pos + uSun * 95.0)
                      + cloudDensity(pos + uSun * 220.0) * 1.15
                      + cloudDensity(pos + uSun * 420.0) * 1.35;
-          float beer = exp(-dSun * 1.65);
-          float powder = 1.0 - 0.62 * exp(-dSun * 3.8);
-          float energy = mix(beer, beer * powder * 2.0, 0.45);
+          float beer = exp(-dSun * 1.72);
+          float powder = 1.0 - 0.65 * exp(-dSun * 3.9);
+          float energy = mix(beer, beer * powder * 2.05, 0.48);
           vec3 direct = sunCol * energy * (0.85 + 2.4 * phase);
-          vec3 ambient = mix(ambBot, ambTop, smoothstep(0.05, 0.90, hNorm)) * (0.55 + 0.45 * beer);
-          float alpha = 1.0 - exp(-dens * dt * 0.0072);
+          vec3 ambient = mix(ambBot, ambTop, smoothstep(0.05, 0.90, hNorm)) * (0.52 + 0.48 * beer);
+          float alpha = 1.0 - exp(-dens * dt * 0.0078);
           sum += T * (direct + ambient) * alpha;
           T *= (1.0 - alpha);
           if (T < 0.025) break;
         }
       }
-      float distFade = exp(-tMin * 0.000085);
+      float distFade = exp(-tMin * 0.000135) * elevFade;
       col = mix(col, sum + col * T, distFade);
     }
   }
 
-  if (dir.y < 0.0) col = mix(horizon, vec3(0.04, 0.12, 0.22), clamp(-dir.y * 5.0, 0.0, 1.0));
+  if (dir.y < 0.0) col = horizon;
   outColor = vec4(col * uHdrScale, 1.0);
 }`;
 
@@ -536,7 +593,7 @@ vec3 bloomSample(vec2 uv, float thresh) {
 void main() {
   vec3 center = fetchLin(vUv);
 
-  // Unsharp mask (0.26) for razor-sharp terrain ridges, aircraft edges & markings
+  // Unsharp mask (0.26) for razor-sharp terrain ridges, aircraft edges & foliage detail
   vec3 blurS = (
     fetchLin(vUv + vec2(uTexel.x, 0.0)) +
     fetchLin(vUv - vec2(uTexel.x, 0.0)) +
@@ -545,7 +602,7 @@ void main() {
   ) * 0.25;
   vec3 col = max(center + (center - blurS) * 0.26, 0.0);
 
-  // Smooth concentric 2-ring Gaussian bloom (tight 1.6px + soft 3.8px — zero discrete dot artifacts!)
+  // Smooth concentric 2-ring Gaussian bloom (zero discrete dot artifacts)
   vec3 bloom = bloomSample(vUv, 1.08) * 0.20;
   vec2 r1 = uTexel * 1.6;
   vec2 r2 = uTexel * 3.8;
@@ -557,7 +614,7 @@ void main() {
   }
   col += bloom * 0.32;
 
-  // 12-sample screen-space radial volumetric god-rays (upper sky region only so runway point lights never ghost)
+  // 12-sample radial volumetric god-rays (upper sky region only)
   if (uSunVis > 0.08) {
     float skyMask = smoothstep(0.38, 0.72, vUv.y);
     if (skyMask > 0.01) {
@@ -576,7 +633,7 @@ void main() {
     }
   }
 
-  // ACES filmic tone mapping, subtle warm-highlight / cool-shadow cinema grade & vignette
+  // ACES filmic tone mapping, warm-highlight / cool-shadow cinema grade & vignette
   col = aces(col * 1.03);
   col = mix(col * vec3(0.97, 0.99, 1.03), col * vec3(1.03, 1.00, 0.96), smoothstep(0.15, 0.85, dot(col, vec3(0.3, 0.6, 0.1))));
   vec2 vc = vUv - 0.5;
@@ -585,7 +642,128 @@ void main() {
   outColor = vec4(col, 1.0);
 }`;
 
-// Late-afternoon North-East golden sun: carves dramatic mountain relief, water glitter & cloud silver-linings
+/** Deterministic 512x256 RGBA foliage atlas: left = clustered broadleaf oak canopy, right = feathery alpine conifer pine. */
+function buildFoliageTexture(gl) {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  let seed = 918273645;
+  const rnd = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+
+  // --- Left half (0..256): organic broadleaf canopy with woody twigs + hundreds of dappled leaves ---
+  ctx.strokeStyle = 'rgba(54,38,24,0.95)';
+  ctx.lineCap = 'round';
+  const branches = [
+    [128, 250, 128, 130, 8], [128, 175, 86, 124, 5], [128, 168, 170, 120, 5],
+    [128, 140, 102, 82, 4], [128, 136, 158, 78, 4], [86, 124, 58, 96, 3], [170, 120, 198, 94, 3],
+  ];
+  for (const [x0, y0, x1, y1, lw] of branches) {
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+  }
+  const lobes = [
+    [128, 102, 74, 56], [82, 122, 54, 44], [174, 120, 54, 44],
+    [104, 72, 48, 40], [154, 74, 48, 38], [128, 146, 62, 34],
+  ];
+  for (let pass = 0; pass < 3; pass++) {
+    const count = pass === 0 ? 220 : pass === 1 ? 260 : 180;
+    for (let i = 0; i < count; i++) {
+      const [cx, cy, rx, ry] = lobes[Math.floor(rnd() * lobes.length)];
+      const a = rnd() * Math.PI * 2;
+      const rr = Math.pow(rnd(), 0.62);
+      const lx = cx + Math.cos(a) * rx * rr;
+      const ly = cy + Math.sin(a) * ry * rr;
+      if (lx < 10 || lx > 246 || ly < 8 || ly > 218) continue;
+      const lift = 1 - Math.min(1, Math.max(0, (ly - 30) / 170));
+      const r = Math.round((pass === 0 ? 24 : pass === 1 ? 42 : 76) + lift * 28 + rnd() * 14);
+      const g = Math.round((pass === 0 ? 50 : pass === 1 ? 88 : 124) + lift * 36 + rnd() * 16);
+      const b = Math.round((pass === 0 ? 18 : pass === 1 ? 26 : 36) + lift * 12 + rnd() * 8);
+      ctx.fillStyle = `rgba(${r},${g},${b},${pass === 2 ? 0.92 : 0.96})`;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(rnd() * Math.PI);
+      const lw = 5 + rnd() * 7.5;
+      const lh = 3.2 + rnd() * 4.5;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, lw, lh, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // --- Right half (256..512): feathery alpine conifer pine with layered drooping boughs ---
+  ctx.strokeStyle = 'rgba(50,34,22,0.96)';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(384, 252);
+  ctx.lineTo(384, 34);
+  ctx.stroke();
+
+  const tiers = 13;
+  for (let ti = 0; ti < tiers; ti++) {
+    const f = ti / (tiers - 1); // 0 = top spire, 1 = broad bottom boughs
+    const ty = 22 + f * 204;
+    const span = 12 + Math.pow(f, 0.85) * 96;
+    const sprays = Math.round(14 + f * 34);
+    for (let j = 0; j < sprays; j++) {
+      const side = (rnd() * 2 - 1);
+      const bx = 384 + side * span * Math.pow(rnd(), 0.72);
+      const droop = Math.abs(bx - 384) * 0.22;
+      const by = ty + droop + (rnd() - 0.5) * 14;
+      if (bx < 264 || bx > 504 || by < 8 || by > 246) continue;
+      const outer = Math.min(1, Math.abs(bx - 384) / Math.max(span, 1));
+      const topSun = 1 - f * 0.55;
+      const r = Math.round(18 + (outer * 22 + topSun * 16) + rnd() * 10);
+      const g = Math.round(44 + (outer * 42 + topSun * 28) + rnd() * 14);
+      const b = Math.round(22 + (outer * 18 + topSun * 10) + rnd() * 8);
+      ctx.fillStyle = `rgba(${r},${g},${b},0.95)`;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.rotate(side * (0.35 + rnd() * 0.45) + (rnd() - 0.5) * 0.4);
+      const nl = 7 + rnd() * 9;
+      const nw = 2.6 + rnd() * 3.0;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, nl, nw, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  // Anti-fringe RGB bleed into transparent pixels so WebGL mipmaps never produce dark black edges!
+  const imgData = ctx.getImageData(0, 0, 512, 256);
+  const px = imgData.data;
+  for (let i = 0; i < px.length; i += 4) {
+    const a = px[i + 3];
+    if (a < 250) {
+      // blend RGB smoothly toward natural foliage olive/spruce so mipmap filtering has zero black halo
+      const k = a / 255;
+      const isPine = ((i >> 2) & 511) >= 256;
+      const bgR = isPine ? 28 : 42;
+      const bgG = isPine ? 58 : 78;
+      const bgB = isPine ? 26 : 26;
+      px[i] = Math.round(px[i] * k + bgR * (1 - k));
+      px[i + 1] = Math.round(px[i + 1] * k + bgG * (1 - k));
+      px[i + 2] = Math.round(px[i + 2] * k + bgB * (1 - k));
+    }
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 512, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  return tex;
+}
+
 const SUN = v3.norm([0.62, 0.29, -0.73]);
 const FOG = [0.75, 0.81, 0.89];
 const FOV = 60;
@@ -605,6 +783,7 @@ const lit = createProgram(gl, LIT_VS, LIT_FS);
 const skyProg = createProgram(gl, SKY_VS, SKY_FS);
 const postProg = createProgram(gl, POST_VS, POST_FS);
 const skyVao = gl.createVertexArray();
+const foliageTex = buildFoliageTexture(gl);
 
 // 2048x2048 directional shadow depth map
 const SHADOW_SIZE = 2048;
@@ -620,6 +799,24 @@ gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFB);
 gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
 gl.drawBuffers([gl.NONE]);
 gl.readBuffer(gl.NONE);
+gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+// 512x512 planar reflection FBO (mirrors mountains, islands, lighthouse, trees & volumetric clouds on water!)
+const REFL_SIZE = 512;
+const reflTex = gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D, reflTex);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, REFL_SIZE, REFL_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+const reflRB = gl.createRenderbuffer();
+gl.bindRenderbuffer(gl.RENDERBUFFER, reflRB);
+gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, REFL_SIZE, REFL_SIZE);
+const reflFB = gl.createFramebuffer();
+gl.bindFramebuffer(gl.FRAMEBUFFER, reflFB);
+gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, reflTex, 0);
+gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, reflRB);
 gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
 const hasFloatRT = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
@@ -663,7 +860,7 @@ const meshes = {
   terrain: new Mesh(gl, buildTerrain()),
   water: new Mesh(gl, buildWater()),
   props: new Mesh(gl, props.solid),
-  foliage: new Mesh(gl, props.foliage),
+  foliage: new UvMesh(gl, props.foliage),
   glow: new Mesh(gl, props.glow),
   ring: new Mesh(gl, buildRing()),
   plane: new Mesh(gl, buildPlaneMesh()),
@@ -846,6 +1043,9 @@ function project(vp, p, w, h) {
   return [((x / ww) * 0.5 + 0.5) * w, (1 - ((y / ww) * 0.5 + 0.5)) * h, ww > 0];
 }
 
+const FLIP_Y = mat4.identity();
+FLIP_Y[5] = -1;
+
 function render() {
   const dpr = Math.min(devicePixelRatio || 1, 2);
   const w = innerWidth, h = innerHeight;
@@ -864,14 +1064,21 @@ function render() {
     game.cam = { eye: v3.lerp(game.cam.eye, want.eye, k), target: v3.lerp(game.cam.target, want.target, 0.3), up: v3.norm(v3.lerp(game.cam.up, want.up, k)) };
   }
   const cam = game.cam;
-  const proj = mat4.perspective((FOV * Math.PI) / 180, w / h, 0.5, 16000);
+  const proj = mat4.perspective((FOV * Math.PI) / 180, w / h, 0.8, 45000);
   const view = mat4.lookAt(cam.eye, cam.target, cam.up);
   const vp = mat4.mul(proj, view);
   const I = mat4.identity();
   const pm = mat4.fromBasis(plane.right, plane.up, plane.fwd, plane.pos);
   const propModel = mat4.mul(pm, mat4.mul(mat4.translate(0, 0.02, 4.86), mat4.rotZ(plane.prop)));
 
-  // Pass 0: 2048x2048 directional shadow map centered around aircraft/ground area
+  // Default attribute 3 (aUv) for non-UV meshes
+  gl.vertexAttrib2f(3, 0, 0);
+
+  // Bind foliage texture once on unit 3
+  gl.activeTexture(gl.TEXTURE3);
+  gl.bindTexture(gl.TEXTURE_2D, foliageTex);
+
+  // ---- Pass 0: 2048x2048 alpha-tested directional shadow map ----
   const shadowExtent = plane.grounded ? 360 : 880;
   const snap = (shadowExtent * 2) / SHADOW_SIZE;
   const focus = [
@@ -895,27 +1102,92 @@ function render() {
   gl.clear(gl.DEPTH_BUFFER_BIT);
   gl.useProgram(shadowProg.program);
   gl.uniformMatrix4fv(shadowProg.uniforms.uLightVP, false, lightVP);
-  const drawShadow = (mesh, model) => {
+  gl.uniform1i(shadowProg.uniforms.uFoliageTex, 3);
+  const drawShadow = (mesh, model, alphaTest = 0) => {
     gl.uniformMatrix4fv(shadowProg.uniforms.uModel, false, model);
+    gl.uniform1f(shadowProg.uniforms.uAlphaTest, alphaTest);
     mesh.draw(gl);
   };
-  drawShadow(meshes.terrain, I);
-  drawShadow(meshes.props, I);
-  drawShadow(meshes.foliage, I);
+  drawShadow(meshes.terrain, I, 0);
+  drawShadow(meshes.props, I, 0);
+  drawShadow(meshes.foliage, I, 1);
   if (game.view !== 'cockpit' || game.screen === 'title') {
-    drawShadow(meshes.plane, pm);
-    drawShadow(meshes.prop, propModel);
+    drawShadow(meshes.plane, pm, 0);
+    drawShadow(meshes.prop, propModel, 0);
   }
   gl.disable(gl.POLYGON_OFFSET_FILL);
 
-  // Pass 1: Linear HDR Scene into offscreen framebuffer
+  // Shared helper to draw scene meshes into either the planar reflection FBO or main HDR FBO
+  const U = lit.uniforms;
+  const drawLit = (mesh, model, { tint = [1, 1, 1], spec = 0, emit = 0, mat = 4, alpha = 1 } = {}) => {
+    gl.uniformMatrix4fv(U.uModel, false, model);
+    gl.uniform3fv(U.uTint, tint);
+    gl.uniform1f(U.uSpec, spec);
+    gl.uniform1f(U.uEmit, emit);
+    gl.uniform1f(U.uMat, mat);
+    gl.uniform1f(U.uAlpha, alpha);
+    mesh.draw(gl);
+  };
+
+  // ---- Pass 0.5: 512x512 Planar Reflection Pass (mirrors world & volumetric clouds across y=0) ----
+  const reflVP = mat4.mul(vp, FLIP_Y);
+  const reflEye = [cam.eye[0], -cam.eye[1], cam.eye[2]];
+  gl.bindFramebuffer(gl.FRAMEBUFFER, reflFB);
+  gl.viewport(0, 0, REFL_SIZE, REFL_SIZE);
+  gl.clearColor(...FOG, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.disable(gl.DEPTH_TEST);
+  gl.useProgram(skyProg.program);
+  gl.uniformMatrix4fv(skyProg.uniforms.uInvVP, false, mat4.invert(reflVP));
+  gl.uniform3fv(skyProg.uniforms.uEye, reflEye);
+  gl.uniform3fv(skyProg.uniforms.uSun, SUN);
+  gl.uniform3fv(skyProg.uniforms.uFog, FOG);
+  gl.uniform1f(skyProg.uniforms.uTime, game.clock);
+  gl.uniform1f(skyProg.uniforms.uHdrScale, 0.5);
+  gl.bindVertexArray(skyVao);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  gl.enable(gl.DEPTH_TEST);
+
+  gl.useProgram(lit.program);
+  gl.uniformMatrix4fv(U.uVP, false, reflVP);
+  gl.uniformMatrix4fv(U.uLightVP, false, lightVP);
+  gl.uniform3fv(U.uSun, SUN);
+  gl.uniform3fv(U.uEye, reflEye);
+  gl.uniform3fv(U.uFog, FOG);
+  gl.uniform1f(U.uFogDen, 0.000145);
+  gl.uniform1f(U.uTime, game.clock);
+  gl.uniform1f(U.uHdrScale, 0.5);
+  gl.uniform1f(U.uClipY, 1.0);
+  gl.uniform2f(U.uRes, REFL_SIZE, REFL_SIZE);
+  gl.uniform3fv(U.uPlanePos, plane.pos);
+  gl.uniform1f(U.uPlaneGrounded, 0.0);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+  gl.uniform1i(U.uShadowMap, 1);
+  gl.uniform1i(U.uFoliageTex, 3);
+  drawLit(meshes.terrain, I, { mat: 0 });
+  drawLit(meshes.props, I, { spec: 0.12, mat: 4 });
+  drawLit(meshes.foliage, I, { mat: 6 });
+  drawLit(meshes.glow, I, { emit: 1.45, mat: 5 });
+  rings.forEach((r, i) => {
+    if (i < game.nextRing || game.screen === 'title') return;
+    const right = v3.cross([0, 1, 0], r.normal);
+    const pulse = i === game.nextRing ? 1 + Math.sin(game.clock * 5) * 0.035 : 1;
+    const tint = i === game.nextRing ? [1.0, 0.56, 0.14] : [1.0, 0.85, 0.30];
+    drawLit(meshes.ring, mat4.fromBasis(right, [0, 1, 0], r.normal, r.pos, pulse), { tint, emit: i === game.nextRing ? 0.78 : 0.30, spec: 0.85, mat: 5 });
+  });
+  if (game.view !== 'cockpit' || game.screen === 'title') {
+    drawLit(meshes.plane, pm, { spec: 0.82, mat: 2 });
+  }
+
+  // ---- Pass 1: Linear HDR Main Scene ----
   const rt = ensureHdrTarget(glCanvas.width, glCanvas.height);
   gl.bindFramebuffer(gl.FRAMEBUFFER, rt.fb);
   gl.viewport(0, 0, rt.w, rt.h);
   gl.clearColor(...FOG, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   gl.disable(gl.CULL_FACE);
-  // Sky + 24-step Nubis Perlin-Worley volumetric cumulus clouds
+
   gl.disable(gl.DEPTH_TEST);
   gl.useProgram(skyProg.program);
   gl.uniformMatrix4fv(skyProg.uniforms.uInvVP, false, mat4.invert(vp));
@@ -928,7 +1200,6 @@ function render() {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
   gl.enable(gl.DEPTH_TEST);
 
-  const U = lit.uniforms;
   gl.useProgram(lit.program);
   gl.uniformMatrix4fv(U.uVP, false, vp);
   gl.uniformMatrix4fv(U.uLightVP, false, lightVP);
@@ -938,51 +1209,49 @@ function render() {
   gl.uniform1f(U.uFogDen, 0.000145);
   gl.uniform1f(U.uTime, game.clock);
   gl.uniform1f(U.uHdrScale, rt.hdrScale);
+  gl.uniform1f(U.uClipY, 0.0);
+  gl.uniform2f(U.uRes, rt.w, rt.h);
+  gl.uniform3fv(U.uPlanePos, plane.pos);
+  gl.uniform1f(U.uPlaneGrounded, plane.grounded ? 1.0 : 0.0);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, shadowTex);
   gl.uniform1i(U.uShadowMap, 1);
+  gl.activeTexture(gl.TEXTURE2);
+  gl.bindTexture(gl.TEXTURE_2D, reflTex);
+  gl.uniform1i(U.uReflMap, 2);
+  gl.uniform1i(U.uFoliageTex, 3);
 
-  const draw = (mesh, model, { tint = [1, 1, 1], spec = 0, emit = 0, mat = 4, alpha = 1 } = {}) => {
-    gl.uniformMatrix4fv(U.uModel, false, model);
-    gl.uniform3fv(U.uTint, tint);
-    gl.uniform1f(U.uSpec, spec);
-    gl.uniform1f(U.uEmit, emit);
-    gl.uniform1f(U.uMat, mat);
-    gl.uniform1f(U.uAlpha, alpha);
-    mesh.draw(gl);
-  };
-  draw(meshes.terrain, I, { mat: 0 });
-  draw(meshes.water, I, { spec: 1.5, mat: 1 });
-  draw(meshes.props, I, { spec: 0.14, mat: 4 });
-  draw(meshes.foliage, I, { mat: 6 });
-  draw(meshes.glow, I, { emit: 1.45, mat: 5 });
+  drawLit(meshes.terrain, I, { mat: 0 });
+  drawLit(meshes.water, I, { spec: 1.5, mat: 1 });
+  drawLit(meshes.props, I, { spec: 0.14, mat: 4 });
+  drawLit(meshes.foliage, I, { mat: 6 });
+  drawLit(meshes.glow, I, { emit: 1.45, mat: 5 });
   rings.forEach((r, i) => {
     if (i < game.nextRing || game.screen === 'title') return;
     const right = v3.cross([0, 1, 0], r.normal);
     const pulse = i === game.nextRing ? 1 + Math.sin(game.clock * 5) * 0.035 : 1;
     const tint = i === game.nextRing ? [1.0, 0.56, 0.14] : [1.0, 0.85, 0.30];
-    draw(meshes.ring, mat4.fromBasis(right, [0, 1, 0], r.normal, r.pos, pulse), { tint, emit: i === game.nextRing ? 0.78 : 0.30, spec: 0.85, mat: 5 });
+    drawLit(meshes.ring, mat4.fromBasis(right, [0, 1, 0], r.normal, r.pos, pulse), { tint, emit: i === game.nextRing ? 0.78 : 0.30, spec: 0.85, mat: 5 });
   });
   if (game.view !== 'cockpit' || game.screen === 'title') {
-    draw(meshes.plane, pm, { spec: 0.82, mat: 2 });
-    draw(meshes.prop, propModel, { spec: 0.94, mat: 2 });
-    draw(meshes.nav, pm, { emit: 1.6, mat: 5 });
-    // alpha-blended translucent prop blur disc & wingtip vortex contrails
+    drawLit(meshes.plane, pm, { spec: 0.82, mat: 2 });
+    drawLit(meshes.prop, propModel, { spec: 0.94, mat: 2 });
+    drawLit(meshes.nav, pm, { emit: 1.6, mat: 5 });
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
     if (plane.speed > 5 || plane.throttle > 0.1) {
-      draw(meshes.propDisc, mat4.mul(pm, mat4.translate(0, 0.02, 4.84)), { mat: 7, alpha: Math.min(0.42, 0.16 + plane.throttle * 0.28) });
+      drawLit(meshes.propDisc, mat4.mul(pm, mat4.translate(0, 0.02, 4.84)), { mat: 7, alpha: Math.min(0.42, 0.16 + plane.throttle * 0.28) });
     }
     if (!plane.grounded && plane.speed > 44) {
       const trailAlpha = Math.min(0.22, ((plane.speed - 44) / 30) * 0.20);
-      draw(meshes.contrail, pm, { mat: 7, alpha: trailAlpha });
+      drawLit(meshes.contrail, pm, { mat: 7, alpha: trailAlpha });
     }
     gl.depthMask(true);
     gl.disable(gl.BLEND);
   }
 
-  // Pass 2: HDR Bloom + Radial Volumetric Sun-Shafts (God-Rays) + Unsharp Mask + ACES + Cinema Grade
+  // ---- Pass 2: HDR Bloom + Radial Volumetric God-Rays + Unsharp Mask + ACES + Cinema Grade ----
   const sunWorld = v3.add(cam.eye, v3.scale(SUN, 10000));
   const [sx, sy, sAhead] = project(vp, sunWorld, 1, 1);
   const camDir = v3.norm(v3.sub(cam.target, cam.eye));
@@ -1065,7 +1334,6 @@ function stageShot(name) {
     plane.touchdownVs = -0.9;
     plane.flaps = true;
     finish(true);
-    // frame the landed Kestrel K-2 + its cast shadow cleanly unobstructed below the score card
     game.cam = { eye: [-17.5, RUNWAY.h + 7.4, -101], target: [2.2, RUNWAY.h + 6.3, -124], up: [0, 1, 0] };
     return true;
   }
